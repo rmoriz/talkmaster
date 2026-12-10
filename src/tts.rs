@@ -812,6 +812,17 @@ mod tests {
         assert_eq!(text, "Helle Frauenstimme, erzählend. \"Hallo.\"");
     }
 
+    /// The register tests need ffmpeg to make a tone. Without it they skip
+    /// rather than fail, so a bare Rust toolchain is enough to run the suite.
+    fn have_ffmpeg() -> bool {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     fn tone(path: &Path, frequency: u32) {
         let status = std::process::Command::new("ffmpeg")
             .args([
@@ -840,6 +851,10 @@ mod tests {
 
     #[test]
     fn measures_the_register_of_a_tone() {
+        if !have_ffmpeg() {
+            eprintln!("übersprungen: kein ffmpeg");
+            return;
+        }
         let deep = temp("deep.wav");
         let high = temp("high.wav");
         tone(&deep, 110);
@@ -852,6 +867,10 @@ mod tests {
 
     #[test]
     fn an_expected_register_picks_between_equal_peaks() {
+        if !have_ffmpeg() {
+            eprintln!("übersprungen: kein ffmpeg");
+            return;
+        }
         let tone_path = temp("octave.wav");
         tone(&tone_path, 110);
         let low = voice_pitch(&tone_path, Some(55.0)).unwrap();

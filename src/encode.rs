@@ -94,37 +94,74 @@ pub fn encode_all(
         .collect();
 
     let mut written = Vec::new();
+    // One metadata file serves every mp4 output; writing it inside the loop
+    // below would race now that the outputs are encoded in parallel.
+    let meta = if episode
+        .outputs
+        .iter()
+        .any(|output| output.container == FileFormat::Mp4 && output.chapters)
+        && !chapters.is_empty()
+    {
+        let path = root.join(".talkmaster").join("chapters.txt");
+        write_meta(
+            &path,
+            &chapters,
+            resolved.duration,
+            episode.title.as_deref(),
+        )?;
+        Some(path)
+    } else {
+        None
+    };
+
     for output in &episode.outputs {
         let target = base.join(&output.file);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let meta = if output.container == FileFormat::Mp4 && output.chapters && !chapters.is_empty()
-        {
-            let path = root.join(".talkmaster").join("chapters.txt");
-            write_meta(
-                &path,
-                &chapters,
-                resolved.duration,
-                episode.title.as_deref(),
-            )?;
-            Some(path)
+        let meta = if output.container == FileFormat::Mp4 && output.chapters && meta.is_some() {
+            meta.clone()
         } else {
             None
         };
-        log::detail(&format!("encode {}", target.display()));
-        encode_one(
-            episode,
-            output,
-            mix_path,
-            &target,
-            meta.as_deref(),
-            root,
-            resolved.duration,
-        )?;
-        write_cues(&target, resolved, &chapters, episode)?;
-        written.push(target);
+        written.push((output, target, meta));
     }
+
+    // Outputs share one mix and differ only in encoding, so they can run at the
+    // same time instead of one after another.
+    let results: Vec<Result<()>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = written
+            .iter()
+            .map(|(output, target, meta)| {
+                scope.spawn(|| {
+                    log::detail(&format!("encode {}", target.display()));
+                    encode_one(
+                        episode,
+                        output,
+                        mix_path,
+                        target,
+                        meta.as_deref(),
+                        root,
+                        resolved.duration,
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Encoder-Thread abgebrochen")))
+            })
+            .collect()
+    });
+    let mut written: Vec<PathBuf> = written.into_iter().map(|(_, path, _)| path).collect();
+    for (index, result) in results.into_iter().enumerate() {
+        result?;
+        write_cues(&written[index], resolved, &chapters, episode)?;
+    }
+    written.retain(|path| path.exists());
     Ok(written)
 }
 
@@ -209,13 +246,14 @@ fn encode_one(
         args.push("-c:v".to_string());
         args.push("libx264".to_string());
         args.push("-preset".to_string());
-        // Nothing moves, so the cheap preset, a still-image tune, and a normal
-        // CRF cost barely any size while keeping the run short.
-        args.push("veryfast".to_string());
+        // Nothing moves, so the cheapest preset with a still-image tune keeps
+        // the run short; the slightly higher CRF pays for what ultrafast gives
+        // up. Motion search buys nothing on a frozen frame.
+        args.push("ultrafast".to_string());
         args.push("-tune".to_string());
         args.push("stillimage".to_string());
         args.push("-crf".to_string());
-        args.push("20".to_string());
+        args.push("18".to_string());
         args.push("-profile:v".to_string());
         args.push("high".to_string());
         args.push("-t".to_string());

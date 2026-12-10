@@ -19,6 +19,7 @@ pub struct Config {
     pub provider: Option<String>,
     pub force: bool,
     pub jobs: usize,
+    pub voice_guard: bool,
 }
 
 impl Config {
@@ -33,6 +34,7 @@ impl Config {
                 .ok()
                 .and_then(|jobs| jobs.parse().ok())
                 .unwrap_or(4),
+            voice_guard: true,
         }
     }
 }
@@ -41,6 +43,7 @@ impl Config {
 /// borrowed immutably, so the worker threads never touch the document.
 struct UnitJob {
     key: String,
+    speaker: String,
     text: String,
     file: PathBuf,
     voice: Voice,
@@ -82,7 +85,8 @@ pub fn synthesize_all(
         "{} Einheit(en), {workers} parallel",
         collector.jobs.len()
     ));
-    let results = execute(&collector.jobs, workers, config);
+    let guard = VoiceGuard::new(config.voice_guard);
+    let results = execute(&collector.jobs, workers, config, &guard);
     let mut cursor = 0;
     assign(
         &mut episode.timeline,
@@ -90,7 +94,15 @@ pub fn synthesize_all(
         &results,
         &collector.spans,
         &mut cursor,
-    )
+    )?;
+    for (speaker, key, pitch, reference) in guard.drain() {
+        warnings.push(format!(
+            "Stimme von {speaker} bleibt bei {key} daneben: {} Hz statt {} Hz",
+            pitch.round(),
+            reference.round()
+        ));
+    }
+    Ok(())
 }
 
 /// Walks the timeline and resolves every unit into a job. The document order of
@@ -200,6 +212,7 @@ impl Collector<'_> {
             ));
             self.jobs.push(UnitJob {
                 key,
+                speaker: speech.speaker.clone(),
                 text: unit.text.clone(),
                 file,
                 voice: voice.clone(),
@@ -218,7 +231,12 @@ impl Collector<'_> {
 
 /// Drain the job list from `workers` threads. Cached units are skipped and stay
 /// `None`; everything else records its own outcome.
-fn execute(jobs: &[UnitJob], workers: usize, config: &Config) -> Vec<Mutex<Option<Result<()>>>> {
+fn execute(
+    jobs: &[UnitJob],
+    workers: usize,
+    config: &Config,
+    guard: &VoiceGuard,
+) -> Vec<Mutex<Option<Result<()>>>> {
     let results: Vec<Mutex<Option<Result<()>>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -229,10 +247,14 @@ fn execute(jobs: &[UnitJob], workers: usize, config: &Config) -> Vec<Mutex<Optio
                     let Some(job) = jobs.get(index) else {
                         break;
                     };
-                    if job.cached || job.duplicate_of.is_some() {
+                    if job.duplicate_of.is_some() {
                         continue;
                     }
-                    let outcome = synthesize_unit(job, config);
+                    let outcome = if job.cached {
+                        recheck_cached(job, config, guard)
+                    } else {
+                        synthesize_checked(job, config, guard)
+                    };
                     if let Ok(mut slot) = results[index].lock() {
                         *slot = Some(outcome);
                     }
@@ -250,6 +272,257 @@ fn synthesize_unit(job: &UnitJob, config: &Config) -> Result<()> {
         other => bail!("unbekannter TTS-Anbieter: {other}"),
     };
     write_wav(&job.file, &pcm)
+}
+
+/// Synthesize one unit and hold it against the pitch of the same speaker.
+///
+/// Speech models do not always keep the voice they were asked for: a request
+/// can come back in a clearly higher register, which then sits in the middle of
+/// a speaker's turn. Every unit is therefore measured, and an outlier is fetched
+/// again, keeping whichever attempt is closer to what that speaker sounded like
+/// so far.
+fn synthesize_checked(job: &UnitJob, config: &Config, guard: &VoiceGuard) -> Result<()> {
+    synthesize_unit(job, config)?;
+    guard.judge(job, config)
+}
+
+/// A cached unit is only kept if it still matches its speaker. It was accepted
+/// once, but the speaker's reference may have settled since then.
+fn recheck_cached(job: &UnitJob, config: &Config, guard: &VoiceGuard) -> Result<()> {
+    if !guard.judges(job) || guard.agrees(job) {
+        if let Some(pitch) = pitch_of(&job.file) {
+            guard.remember(&job.speaker, pitch);
+        }
+        return Ok(());
+    }
+    log::detail(&format!(
+        "Einheit {} klingt anders, wird neu geholt",
+        job.key
+    ));
+    synthesize_checked(job, config, guard)
+}
+
+/// Pitch bookkeeping per speaker. A reference needs a few accepted units before
+/// it means anything, so the first units of a turn pass unjudged.
+struct VoiceGuard {
+    enabled: bool,
+    pitches: Mutex<HashMap<String, Vec<f64>>>,
+    outliers: Mutex<Vec<(String, String, f64, f64)>>,
+}
+
+const GUARD_TOLERANCE: f64 = 0.25;
+const GUARD_MIN_REFERENCE: usize = 3;
+const GUARD_RETRIES: usize = 2;
+
+impl VoiceGuard {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            pitches: Mutex::new(HashMap::new()),
+            outliers: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Measurement only makes sense where there is speech to measure.
+    fn judges(&self, job: &UnitJob) -> bool {
+        self.enabled && job.provider == "openrouter"
+    }
+
+    fn reference(&self, speaker: &str) -> Option<f64> {
+        let pitches = self.pitches.lock().ok()?;
+        let values = pitches.get(speaker)?;
+        if values.len() < GUARD_MIN_REFERENCE {
+            return None;
+        }
+        let mut sorted = values.clone();
+        sorted.sort_by(f64::total_cmp);
+        sorted.get(sorted.len() / 2).copied()
+    }
+
+    fn remember(&self, speaker: &str, pitch: f64) {
+        if let Ok(mut pitches) = self.pitches.lock() {
+            pitches.entry(speaker.to_string()).or_default().push(pitch);
+        }
+    }
+
+    fn agrees(&self, job: &UnitJob) -> bool {
+        let reference = self.reference(&job.speaker);
+        let Some(pitch) = pitch_of(&job.file) else {
+            return true;
+        };
+        match reference {
+            Some(reference) => {
+                log::trace(&format!(
+                    "Einheit {} · {} Hz · Referenz {} Hz",
+                    job.key,
+                    pitch.round(),
+                    reference.round()
+                ));
+                off(pitch, reference) <= GUARD_TOLERANCE
+            }
+            None => true,
+        }
+    }
+
+    fn judge(&self, job: &UnitJob, config: &Config) -> Result<()> {
+        let Some(reference) = self.reference(&job.speaker) else {
+            if let Some(pitch) = pitch_of(&job.file) {
+                self.remember(&job.speaker, pitch);
+            }
+            return Ok(());
+        };
+        let Some(mut best) = pitch_of(&job.file) else {
+            return Ok(());
+        };
+        let mut best_off = off(best, reference);
+        log::trace(&format!(
+            "Einheit {} · {} Hz · Referenz {} Hz",
+            job.key,
+            best.round(),
+            reference.round()
+        ));
+        for _ in 0..GUARD_RETRIES {
+            if best_off <= GUARD_TOLERANCE {
+                break;
+            }
+            synthesize_unit(job, config)?;
+            let Some(pitch) = pitch_of(&job.file) else {
+                break;
+            };
+            if off(pitch, reference) < best_off {
+                best = pitch;
+                best_off = off(pitch, reference);
+            } else {
+                break;
+            }
+        }
+        if best_off <= GUARD_TOLERANCE {
+            self.remember(&job.speaker, best);
+        } else if let Ok(mut outliers) = self.outliers.lock() {
+            outliers.push((job.speaker.clone(), job.key.clone(), best, reference));
+            self.remember(&job.speaker, best);
+        }
+        Ok(())
+    }
+
+    fn drain(&self) -> Vec<(String, String, f64, f64)> {
+        self.outliers
+            .lock()
+            .map(|mut outliers| std::mem::take(&mut *outliers))
+            .unwrap_or_default()
+    }
+}
+
+/// Measured pitch of a unit, kept in a sidecar file next to it. Measuring costs
+/// an ffmpeg run and a few thousand correlations, and a cache hit does not
+/// change the take, so it only happens once per file.
+fn pitch_of(file: &Path) -> Option<f64> {
+    if let Ok(text) = std::fs::read_to_string(sidecar(file))
+        && let Ok(pitch) = text.trim().parse::<f64>()
+        && pitch > 0.0
+    {
+        return Some(pitch);
+    }
+    let pitch = voice_pitch(file, None)?;
+    let _ = std::fs::write(sidecar(file), pitch.to_string());
+    Some(pitch)
+}
+
+fn sidecar(file: &Path) -> PathBuf {
+    file.with_extension("pitch")
+}
+
+fn off(pitch: f64, reference: f64) -> f64 {
+    (pitch - reference).abs() / reference
+}
+
+/// Median fundamental frequency of a WAV file, in Hz, over its voiced frames.
+/// Reliable enough to tell registers apart; unusable for unvoiced or silent
+/// material, which yields `None`.
+///
+/// A voice correlates about as well at twice its period as at the period
+/// itself, so several lags score nearly the same. `expected` (what the speaker
+/// sounded like so far) picks among them; without it the shortest lag wins.
+fn voice_pitch(path: &Path, expected: Option<f64>) -> Option<f64> {
+    const RATE: usize = 16_000;
+    const WINDOW: usize = 640;
+    const HOP: usize = 320;
+    const FLOOR: i16 = 500;
+
+    let output = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            &path.display().to_string(),
+            "-f",
+            "s16le",
+            "-ac",
+            "1",
+            "-ar",
+            &RATE.to_string(),
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let samples: Vec<f64> = output
+        .stdout
+        .chunks_exact(2)
+        .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])))
+        .collect();
+    if samples.len() < WINDOW {
+        return None;
+    }
+
+    let mut pitches = Vec::new();
+    let mut start = 0;
+    while start + WINDOW <= samples.len() {
+        let frame = &samples[start..start + WINDOW];
+        if frame.iter().any(|sample| sample.abs() >= f64::from(FLOOR)) {
+            let mut scores = Vec::with_capacity(280);
+            for candidate in 40..320 {
+                let len = WINDOW - candidate;
+                let mut dot = 0.0;
+                let mut left = 0.0;
+                let mut right = 0.0;
+                for index in 0..len {
+                    let a = frame[index];
+                    let b = frame[index + candidate];
+                    dot += a * b;
+                    left += a * a;
+                    right += b * b;
+                }
+                let norm = (left * right).sqrt();
+                scores.push((candidate, if norm > 0.0 { dot / norm } else { 0.0 }));
+            }
+            let best = scores.iter().map(|(_, score)| *score).fold(0.0, f64::max);
+            if best >= 0.5 {
+                let pick = scores
+                    .iter()
+                    .filter(|(_, score)| *score >= best - 0.02 && *score >= 0.5)
+                    .map(|(lag, score)| (RATE as f64 / *lag as f64, *score))
+                    .min_by(|(left_pitch, _), (right_pitch, _)| match expected {
+                        Some(expected) => (left_pitch - expected)
+                            .abs()
+                            .total_cmp(&(right_pitch - expected).abs()),
+                        None => right_pitch.total_cmp(left_pitch),
+                    });
+                if let Some((pitch, _)) = pick {
+                    pitches.push(pitch);
+                }
+            }
+        }
+        start += HOP;
+    }
+    if pitches.len() < 3 {
+        return None;
+    }
+    pitches.sort_by(f64::total_cmp);
+    pitches.get(pitches.len() / 2).copied()
 }
 
 fn assign(
@@ -279,12 +552,13 @@ fn assign(
             let mut durations = Vec::with_capacity(len);
             for (offset, job) in jobs[start..start + len].iter().enumerate() {
                 let source = job.duplicate_of.unwrap_or(start + offset);
-                if !job.cached && job.duplicate_of.is_none() {
+                if job.duplicate_of.is_none() {
                     let outcome = results[source].lock().ok().and_then(|mut slot| slot.take());
                     match outcome {
                         Some(Ok(())) => {}
                         Some(Err(error)) => return Err(error),
-                        None => bail!("Einheit ohne Ergebnis: {}", job.key),
+                        None if !job.cached => bail!("Einheit ohne Ergebnis: {}", job.key),
+                        None => {}
                     }
                 }
                 files.push(jobs[source].file.clone());
@@ -466,6 +740,7 @@ fn openrouter(text: &str, voice: &Voice, style: Option<&str>, config: &Config) -
 }
 
 fn write_wav(path: &Path, pcm: &[u8]) -> Result<()> {
+    let _ = std::fs::remove_file(sidecar(path));
     let mut file = std::fs::File::create(path)
         .with_context(|| format!("kann nicht schreiben: {}", path.display()))?;
     let data_len = pcm.len() as u32;
@@ -537,6 +812,72 @@ mod tests {
         assert_eq!(text, "Helle Frauenstimme, erzählend. \"Hallo.\"");
     }
 
+    fn tone(path: &Path, frequency: u32) {
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency={frequency}:duration=1.5"),
+                "-ar",
+                "24000",
+                &path.display().to_string(),
+            ])
+            .status()
+            .expect("ffmpeg");
+        assert!(status.success());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("talkmaster-pitch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn measures_the_register_of_a_tone() {
+        let deep = temp("deep.wav");
+        let high = temp("high.wav");
+        tone(&deep, 110);
+        tone(&high, 210);
+        let deep_pitch = voice_pitch(&deep, None).unwrap();
+        let high_pitch = voice_pitch(&high, None).unwrap();
+        assert!((deep_pitch - 110.0).abs() < 8.0, "{deep_pitch}");
+        assert!((high_pitch - 210.0).abs() < 12.0, "{high_pitch}");
+    }
+
+    #[test]
+    fn an_expected_register_picks_between_equal_peaks() {
+        let tone_path = temp("octave.wav");
+        tone(&tone_path, 110);
+        let low = voice_pitch(&tone_path, Some(55.0)).unwrap();
+        let high = voice_pitch(&tone_path, Some(110.0)).unwrap();
+        assert!((low - 55.0).abs() < 4.0, "{low}");
+        assert!((high - 110.0).abs() < 8.0, "{high}");
+    }
+
+    #[test]
+    fn deviation_is_relative_to_the_reference() {
+        assert!((off(125.0, 100.0) - 0.25).abs() < 1e-9);
+        assert!((off(75.0, 100.0) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_reference_needs_three_units_before_it_judges() {
+        let guard = VoiceGuard::new(true);
+        assert!(guard.reference("host").is_none());
+        for pitch in [120.0, 124.0] {
+            guard.remember("host", pitch);
+        }
+        assert!(guard.reference("host").is_none());
+        guard.remember("host", 128.0);
+        assert_eq!(guard.reference("host"), Some(124.0));
+    }
+
     #[test]
     fn unit_key_separates_prompt_and_catalog_voices() {
         let prompt = voice("n");
@@ -602,6 +943,7 @@ mod tests {
             provider: None,
             force: false,
             jobs: 3,
+            voice_guard: true,
         };
         let mut warnings = Vec::new();
         synthesize_all(&mut episode, &root, &config, &mut warnings).unwrap();
@@ -643,6 +985,7 @@ mod tests {
             provider: None,
             force: false,
             jobs: 2,
+            voice_guard: true,
         };
         let mut warnings = Vec::new();
         synthesize_all(&mut episode, &root, &config, &mut warnings).unwrap();

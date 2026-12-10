@@ -96,6 +96,19 @@ Units are independent and synthesized in parallel: `--jobs` (or
 cache key covers everything that shapes the audio, finish order never matters —
 only the assignment back to the timeline is sequential.
 
+### Voice guard
+
+Speech models do not always return the voice they were given: a request can come
+back an octave or three semitones away, sometimes clearly in another register.
+The guard measures the pitch of every unit and holds it against the median of
+the same speaker's units so far. An outlier beyond 25 % is fetched again, at most
+twice, and the attempt closest to the speaker stays — for cached units too, so a
+bad take does not survive a re-render. A reference only exists after three
+accepted units of that speaker, which leaves the first ones unjudged. Units that
+stay off after the retries produce a warning instead of an error. `--no-voice-guard`
+keeps every take; it is also the switch for `--tts silent`, where there is no
+pitch to compare.
+
 ### Providers
 
 `provider` on a `<voice>` selects a backend:
@@ -120,6 +133,19 @@ overrides the endpoint. Unknown providers are an error, not a fallback.
 Voices, music/effects, and beds are mixed as separate buses. Beds duck under
 voice using a sidechain compressor. Fades, gains, trims, and playback speed are
 applied per clip. The result is normalized to the document's LUFS target.
+
+The programme is mixed in windows of two minutes, in parallel: only the clips
+that sound inside a window enter its graph, otherwise every clip would be padded
+to the whole programme and summed at once — one core, minutes for an hour of
+audio. Every window comes out exactly as long as it is, silence included, and the
+postproduction chain then runs once over the joined programme so no envelope or
+loudness step is reset at a seam.
+
+Normalization is a measurement plus one constant gain, not the moving gain of
+`loudnorm`: a linear gain leaves the dynamics of the mix alone and cannot step at
+a window seam. The limiters sit behind it, and the last one holds the true peak a
+decibel under the ceiling so the encoder's overshoot stays below it too.
+`TALKMASTER_KEEP_PARTS=1` keeps the window files next to the mix for inspection.
 
 ### Bill of materials
 

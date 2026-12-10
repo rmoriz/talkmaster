@@ -1,10 +1,21 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 
 use crate::log;
 use crate::model::{Effect, EqKind, Mix, Postproduction, Role};
 use crate::timeline::Resolved;
+
+/// Length of one mixing window, in seconds.
+///
+/// Placement works by delaying a stream to its position and padding it out, so
+/// a graph that holds every clip of a long programme sums hundreds of
+/// programme-length streams at once — one core, minutes of work. The programme
+/// is therefore cut into windows: only the clips that actually sound inside a
+/// window enter its graph, and the windows are mixed in parallel.
+const SEGMENT: f64 = 120.0;
 
 pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path) -> Result<()> {
     if resolved.clips.is_empty() {
@@ -14,144 +25,505 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         std::fs::create_dir_all(parent)?;
     }
 
-    let mut args: Vec<String> = vec!["-hide_banner", "-loglevel", "error", "-y"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    for clip in &resolved.clips {
-        args.push("-i".to_string());
-        args.push(clip.path.display().to_string());
-    }
-
     let total = resolved
         .clips
         .iter()
         .map(|clip| clip.start + clip.duration)
         .fold(0.0_f64, f64::max);
     let rate = mix.sample_rate;
-    let mut filters: Vec<String> = Vec::new();
-    let mut voice: Vec<String> = Vec::new();
-    let mut music: Vec<String> = Vec::new();
-    let mut beds: Vec<String> = Vec::new();
+    let windows = windows(total);
+    let parts = target.with_extension("parts");
+    std::fs::create_dir_all(&parts)?;
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(2)
+        .clamp(1, 16);
 
-    for (index, clip) in resolved.clips.iter().enumerate() {
-        let mut chain = String::new();
-        if let Some((start, end)) = clip.trim {
-            chain.push_str(&format!(
-                "atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
-            ));
-        } else if clip.bed && clip.duration > 0.0 {
-            chain.push_str(&format!(
-                "apad,atrim=0:{},asetpts=PTS-STARTPTS,",
-                clip.duration
-            ));
-        }
-        if clip.gain_db != 0.0 {
-            chain.push_str(&format!("volume={}dB,", clip.gain_db));
-        }
-        if (clip.speed - 1.0).abs() > f64::EPSILON {
-            chain.push_str(&format!("atempo={},", clip.speed.clamp(0.5, 2.0)));
-        }
-        if clip.fade_in > 0.0 {
-            chain.push_str(&format!("afade=t=in:st=0:d={},", clip.fade_in));
-        }
-        if clip.fade_out > 0.0 {
-            let start = (clip.duration - clip.fade_out).max(0.0);
-            chain.push_str(&format!("afade=t=out:st={start}:d={},", clip.fade_out));
-        }
-        let delay = (clip.start.max(0.0) * 1000.0).round() as u64;
-        chain.push_str(&format!(
-            "aresample={rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[c{index}]"
-        ));
-        filters.push(format!("[{index}:a]{chain}"));
-        let label = format!("[c{index}]");
+    let mut voice = Vec::new();
+    let mut music = Vec::new();
+    let mut beds = Vec::new();
+    for clip in &resolved.clips {
+        let source = Source {
+            path: clip.path.clone(),
+            chain: chain(clip, rate),
+            start: clip.start.max(0.0),
+            duration: clip.duration,
+            duck: clip.duck,
+        };
         if clip.bed {
             if clip.duration > 0.0 {
-                beds.push(label);
+                beds.push(source);
             }
         } else if clip.role == Role::Voice {
-            voice.push(label);
+            voice.push(source);
         } else {
-            music.push(label);
+            music.push(source);
         }
     }
 
-    let mut voice_bus = bus(&voice, "voicebus", &mut filters);
-    let music_bus = bus(&music, "musicbus", &mut filters);
-    let bed_bus = match (bus(&beds, "bedbus", &mut filters), voice_bus.clone()) {
-        (Some(bed), Some(voice_label))
-            if resolved.clips.iter().any(|clip| clip.bed && clip.duck) =>
-        {
-            // A filter output can only be consumed once, so split the voice bus
-            // before using it as the sidechain of the compressor.
-            filters.push(format!("{voice_label}asplit=2[voice_main][voice_side0]"));
-            // The compressor ends with its sidechain. Pad the sidechain to the
-            // whole programme so a ducked bed can outlive the last voice.
-            filters.push(format!("[voice_side0]apad=whole_dur={total}[voice_side]"));
-            filters.push(format!(
-                "{bed}[voice_side]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=600[bedduck]"
-            ));
-            voice_bus = Some("[voice_main]".to_string());
-            Some("[bedduck]".to_string())
+    if log::level() >= 3 {
+        for clip in &resolved.clips {
+            eprintln!(
+                "    clip {:?} {} {:.3}+{:.3} bed={} duck={}",
+                clip.role,
+                clip.path.display(),
+                clip.start,
+                clip.duration,
+                clip.bed,
+                clip.duck
+            );
         }
-        (bed, _) => bed,
-    };
-
-    let mut buses = Vec::new();
-    for bus in [voice_bus, music_bus, bed_bus].into_iter().flatten() {
-        buses.push(bus);
     }
-    if buses.is_empty() {
-        bail!("keine hörbaren Busse");
-    }
-    let mixed = if buses.len() == 1 {
-        buses[0].clone()
-    } else {
-        filters.push(format!(
-            "{}amix=inputs={}:duration=longest:normalize=0[mixed]",
-            buses.concat(),
-            buses.len()
-        ));
-        "[mixed]".to_string()
-    };
-    let mut stage = mixed;
-    for (index, effect) in post.effects.iter().enumerate() {
-        let label = format!("[post{index}]");
-        filters.push(format!("{stage}{}{label}", effect_filter(effect)));
-        stage = label;
-    }
-    filters.push(format!(
-        "{stage}loudnorm=I={}:TP={}:LRA=11[out]",
-        mix.loudness, mix.true_peak
-    ));
-
-    let command = args
-        .into_iter()
-        .chain([
-            "-filter_complex".to_string(),
-            filters.join(";"),
-            "-map".to_string(),
-            "[out]".to_string(),
-            "-c:a".to_string(),
-            "pcm_s16le".to_string(),
-            "-ar".to_string(),
-            rate.to_string(),
-            "-ac".to_string(),
-            "2".to_string(),
-            target.display().to_string(),
-        ])
-        .collect::<Vec<_>>();
-
     log::detail(&format!(
-        "mix {} clips at {} Hz",
+        "mix {} clips at {} Hz in {} Fenster(n)",
         resolved.clips.len(),
-        rate
+        rate,
+        windows.len()
     ));
+
+    // The ducks need the voice of their window, so the voices come first.
+    let nothing = |_: usize| None;
+    let voices = render("voice", &voice, &windows, rate, nothing, workers, &parts)?;
+    let music = render("music", &music, &windows, rate, nothing, workers, &parts)?;
+    let ducking = beds.iter().any(|bed| bed.duck);
+    let beds = render(
+        "bed",
+        &beds,
+        &windows,
+        rate,
+        |index| voices.get(index).cloned().flatten().filter(|_| ducking),
+        workers,
+        &parts,
+    )?;
+
+    // Window by window: whatever buses exist are summed, silence fills the rest.
+    let segments: Vec<PathBuf> = windows
+        .iter()
+        .enumerate()
+        .map(|(index, _)| parts.join(format!("segment-{index}.wav")))
+        .collect();
+    let results = schedule(windows.len(), workers, |index| {
+        let window = windows[index];
+        let present: Vec<PathBuf> = [&voices, &music, &beds]
+            .into_iter()
+            .filter_map(|files| files.get(index).cloned().flatten())
+            .collect();
+        match present.len() {
+            0 => silence(window, rate, &segments[index]),
+            1 => {
+                std::fs::rename(&present[0], &segments[index])?;
+                Ok(())
+            }
+            count => amix(&present, count, rate, window.1 - window.0, &segments[index]),
+        }
+    });
+    for result in results {
+        result?;
+    }
+
+    let list = parts.join("segments.txt");
+    let mut lines = String::new();
+    for segment in &segments {
+        lines.push_str(&format!("file '{}'\n", segment.display()));
+    }
+    std::fs::write(&list, lines)?;
+
+    // Post production sees the whole programme, not the windows, so no gain
+    // step or compressor state is reset at a seam.
+    let programme = parts.join("programme.wav");
+    // The limiters belong behind the gain — in front of it they pin the peak to
+    // the ceiling and leave the measurement no room to raise anything.
+    let (limiters, shaping): (Vec<Effect>, Vec<Effect>) = post
+        .effects
+        .iter()
+        .cloned()
+        .partition(|effect| matches!(effect, Effect::Limiter { .. }));
+    let filters: Vec<String> = shaping.iter().map(effect_filter).collect();
+    let mut command: Vec<String> = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-f".to_string(),
+        "concat".to_string(),
+        "-safe".to_string(),
+        "0".to_string(),
+        "-i".to_string(),
+        list.display().to_string(),
+    ];
+    if !filters.is_empty() {
+        command.extend(["-af".to_string(), filters.join(",")]);
+    }
+    command.extend([
+        "-c:a".to_string(),
+        "pcm_f32le".to_string(),
+        "-ar".to_string(),
+        rate.to_string(),
+        "-ac".to_string(),
+        "2".to_string(),
+        programme.display().to_string(),
+    ]);
     if std::env::var("TALKMASTER_DEBUG").is_ok() || log::level() >= 3 {
         eprintln!("ffmpeg {}", command.join(" "));
     }
+    run(&command)?;
+    if std::env::var("TALKMASTER_KEEP_PARTS").is_ok() {
+        log::detail(&format!("Zwischenstand {}", programme.display()));
+    }
+
+    // `loudnorm` measures on the fly and moves its gain with the material, at
+    // the price of a single-threaded pass that costs more than everything else
+    // here together. One measurement and one constant gain is both cheaper and
+    // calmer: a linear gain leaves the dynamics of the mix alone, and it cannot
+    // step at a window seam.
+    let gain = loudness_gain(&programme, mix)?;
+    log::detail(&format!("Lautheit {} dB", gain.round() as i64));
+    let command: Vec<String> = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        programme.display().to_string(),
+        "-af".to_string(),
+        {
+            let mut chain = vec![format!("volume={gain}dB")];
+            chain.extend(limiters.iter().map(effect_filter));
+            chain.push(format!(
+                "alimiter=limit={:.5}:attack=5:release=50:level=false:latency=true",
+                // A decibel under the ceiling: the encoder's own overshoot then
+                // stays below it as well.
+                10f64.powf((mix.true_peak - 1.0) / 20.0)
+            ));
+            chain.join(",")
+        },
+        "-c:a".to_string(),
+        "pcm_s16le".to_string(),
+        "-ar".to_string(),
+        rate.to_string(),
+        "-ac".to_string(),
+        "2".to_string(),
+        target.display().to_string(),
+    ];
+    run(&command)?;
+    if std::env::var("TALKMASTER_KEEP_PARTS").is_err() {
+        let _ = std::fs::remove_dir_all(&parts);
+    }
+    Ok(())
+}
+
+/// Gain in dB that brings the programme to the configured loudness. Peaks above
+/// the ceiling are left to the limiters behind the gain: speech routinely peaks
+/// around -1 dBFS while still sitting far below the loudness target, so capping
+/// the gain at the remaining headroom would normalize almost nothing.
+fn loudness_gain(programme: &Path, mix: &Mix) -> Result<f64> {
     let output = std::process::Command::new("ffmpeg")
-        .args(&command)
+        .args([
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            &programme.display().to_string(),
+            "-af",
+            "ebur128=peak=true",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .context("ffmpeg nicht ausführbar")?;
+    if !output.status.success() {
+        bail!(
+            "Lautheit nicht messbar: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let Some(integrated) = measured(&text, "I:") else {
+        return Ok(0.0);
+    };
+    if !integrated.is_finite() {
+        return Ok(0.0);
+    }
+    Ok((mix.loudness - integrated).clamp(-24.0, 18.0))
+}
+
+/// The last value of an `ebur128` summary line, e.g. `  I:  -23.4 LUFS`.
+fn measured(text: &str, key: &str) -> Option<f64> {
+    text.lines()
+        .rfind(|line| line.contains(key))?
+        .split_whitespace()
+        .find_map(|token| token.parse::<f64>().ok())
+}
+
+/// The windows that cover a programme of `total` seconds.
+fn windows(total: f64) -> Vec<(f64, f64)> {
+    let mut windows = Vec::new();
+    let mut start = 0.0;
+    while start < total {
+        let end = (start + SEGMENT).min(total);
+        windows.push((start, end));
+        start = end;
+    }
+    windows
+}
+
+/// One clip on its way into the mix: where it starts, how long it lasts, and
+/// the filter chain that shapes it.
+struct Source {
+    path: PathBuf,
+    chain: String,
+    start: f64,
+    duration: f64,
+    duck: bool,
+}
+
+/// The per-clip chain without any placement: trimming, gain, tempo and fades
+/// are properties of the clip itself.
+fn chain(clip: &crate::timeline::Clip, rate: u32) -> String {
+    let mut chain = String::new();
+    if let Some((start, end)) = clip.trim {
+        chain.push_str(&format!(
+            "atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
+        ));
+    } else if clip.bed && clip.duration > 0.0 {
+        chain.push_str(&format!(
+            "apad,atrim=0:{},asetpts=PTS-STARTPTS,",
+            clip.duration
+        ));
+    }
+    if clip.gain_db != 0.0 {
+        chain.push_str(&format!("volume={}dB,", clip.gain_db));
+    }
+    if (clip.speed - 1.0).abs() > f64::EPSILON {
+        chain.push_str(&format!("atempo={},", clip.speed.clamp(0.5, 2.0)));
+    }
+    if clip.fade_in > 0.0 {
+        chain.push_str(&format!("afade=t=in:st=0:d={},", clip.fade_in));
+    }
+    if clip.fade_out > 0.0 {
+        let start = (clip.duration - clip.fade_out).max(0.0);
+        chain.push_str(&format!("afade=t=out:st={start}:d={},", clip.fade_out));
+    }
+    chain.push_str(&format!(
+        "aresample={rate},aformat=sample_fmts=fltp:channel_layouts=stereo"
+    ));
+    chain
+}
+
+/// What one clip contributes to one window: the part that overlaps it, moved to
+/// its offset inside the window. `None` when the clip does not sound there.
+fn place(source: &Source, window: (f64, f64)) -> Option<String> {
+    let (from, to) = window;
+    let begin = source.start.max(from);
+    let end = (source.start + source.duration).min(to);
+    if end <= begin {
+        return None;
+    }
+    let front = begin - source.start;
+    let offset = ((begin - from) * 1000.0).round() as u64;
+    Some(format!(
+        "{},atrim=start={front}:end={},asetpts=PTS-STARTPTS,adelay={offset}|{offset}",
+        source.chain,
+        front + (end - begin)
+    ))
+}
+
+/// Mix one bus over all windows in parallel; `duck` supplies the sidechain for
+/// a window. Returns one entry per window, `None` where the bus is silent.
+fn render<F>(
+    name: &str,
+    sources: &[Source],
+    windows: &[(f64, f64)],
+    rate: u32,
+    duck: F,
+    workers: usize,
+    parts: &Path,
+) -> Result<Vec<Option<PathBuf>>>
+where
+    F: Fn(usize) -> Option<PathBuf> + Sync,
+{
+    let files: Vec<PathBuf> = (0..windows.len())
+        .map(|index| parts.join(format!("{name}-{index}.wav")))
+        .collect();
+    let results = schedule(windows.len(), workers, |index| {
+        let window = windows[index];
+        let placed: Vec<(PathBuf, String)> = sources
+            .iter()
+            .filter_map(|source| place(source, window).map(|chain| (source.path.clone(), chain)))
+            .collect();
+        if placed.is_empty() {
+            return Ok(());
+        }
+        mix_window(&placed, window, rate, duck(index).as_deref(), &files[index])
+    });
+    let mut rendered = Vec::new();
+    for (index, result) in results.into_iter().enumerate() {
+        result?;
+        rendered.push(files[index].exists().then(|| files[index].clone()));
+    }
+    Ok(rendered)
+}
+
+fn mix_window(
+    placed: &[(PathBuf, String)],
+    window: (f64, f64),
+    rate: u32,
+    sidechain: Option<&Path>,
+    target: &Path,
+) -> Result<()> {
+    let mut args = args();
+    let mut filters = Vec::new();
+    let mut labels = Vec::new();
+    for (index, (path, chain)) in placed.iter().enumerate() {
+        let input = input(&mut args, path);
+        let label = format!("[c{index}]");
+        filters.push(format!("[{input}:a]{chain}{label}"));
+        labels.push(label);
+    }
+    let mut bus = labels.concat();
+    if labels.len() > 1 {
+        filters.push(format!(
+            "{bus}amix=inputs={}:duration=longest:normalize=0[bus]",
+            labels.len()
+        ));
+        bus = "[bus]".to_string();
+    }
+    if let Some(sidechain) = sidechain {
+        let input = input(&mut args, sidechain);
+        let length = window.1 - window.0;
+        filters.push(format!(
+            "[{input}:a]apad=whole_dur={length},atrim=0:{length},asetpts=PTS-STARTPTS[side]"
+        ));
+        filters.push(format!(
+            "{bus}[side]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=600[out]"
+        ));
+    } else {
+        filters.push(format!("{bus}anull[busout]"));
+    }
+    // Every window has to come out exactly as long as it is, silence included,
+    // or the programme would collapse by however much a window is empty.
+    let length = window.1 - window.0;
+    let tail = if sidechain.is_some() {
+        "[out]"
+    } else {
+        "[busout]"
+    };
+    filters.push(format!(
+        "{tail}apad=whole_dur={length},atrim=0:{length},asetpts=PTS-STARTPTS[out]"
+    ));
+    args.extend([
+        "-filter_complex".to_string(),
+        filters.join(";"),
+        "-map".to_string(),
+        "[out]".to_string(),
+        "-c:a".to_string(),
+        "pcm_f32le".to_string(),
+        "-ar".to_string(),
+        rate.to_string(),
+        target.display().to_string(),
+    ]);
+    run(&args)
+}
+
+fn amix(files: &[PathBuf], count: usize, rate: u32, length: f64, target: &Path) -> Result<()> {
+    let mut args = args();
+    let mut labels = Vec::new();
+    for file in files {
+        let index = input(&mut args, file);
+        labels.push(format!("[{index}:a]"));
+    }
+    args.extend([
+        "-filter_complex".to_string(),
+        format!(
+            "{}amix=inputs={count}:duration=longest:normalize=0,apad=whole_dur={length},atrim=0:{length}[out]",
+            labels.concat()
+        ),
+        "-map".to_string(),
+        "[out]".to_string(),
+        "-c:a".to_string(),
+        "pcm_f32le".to_string(),
+        "-ar".to_string(),
+        rate.to_string(),
+        target.display().to_string(),
+    ]);
+    run(&args)
+}
+
+fn silence(window: (f64, f64), rate: u32, target: &Path) -> Result<()> {
+    let length = window.1 - window.0;
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-f".to_string(),
+        "lavfi".to_string(),
+        "-i".to_string(),
+        format!("anullsrc=r={rate}:cl=stereo"),
+        "-t".to_string(),
+        format!("{length:.3}"),
+        "-c:a".to_string(),
+        "pcm_f32le".to_string(),
+        "-ar".to_string(),
+        rate.to_string(),
+        target.display().to_string(),
+    ];
+    run(&args)
+}
+
+/// Run `task` for every index over `workers` threads and collect the outcomes
+/// in order.
+fn schedule<F>(count: usize, workers: usize, task: F) -> Vec<Result<()>>
+where
+    F: Fn(usize) -> Result<()> + Sync,
+{
+    let slots: Vec<Mutex<Option<Result<()>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.max(1).min(count.max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        break;
+                    }
+                    let outcome = task(index);
+                    if let Ok(mut slot) = slots[index].lock() {
+                        *slot = Some(outcome);
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap_or(None).unwrap_or_else(|| Ok(())))
+        .collect()
+}
+
+fn args() -> Vec<String> {
+    vec!["-hide_banner", "-loglevel", "error", "-y"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+fn inputs(args: &[String]) -> usize {
+    args.iter().filter(|argument| *argument == "-i").count()
+}
+
+fn input(args: &mut Vec<String>, path: &Path) -> usize {
+    let index = inputs(args);
+    args.extend(["-i".to_string(), path.display().to_string()]);
+    index
+}
+
+fn run(args: &[String]) -> Result<()> {
+    if log::level() >= 3 {
+        eprintln!("ffmpeg {}", args.join(" "));
+    }
+    let output = std::process::Command::new("ffmpeg")
+        .args(args)
         .output()
         .context("ffmpeg nicht ausführbar")?;
     if !output.status.success() {
@@ -161,22 +533,6 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         );
     }
     Ok(())
-}
-
-fn bus(labels: &[String], name: &str, filters: &mut Vec<String>) -> Option<String> {
-    match labels {
-        [] => None,
-        [single] => Some(single.clone()),
-        many => {
-            filters.push(format!(
-                "{}amix=inputs={}:duration=longest:normalize=0[{}]",
-                many.concat(),
-                many.len(),
-                name
-            ));
-            Some(format!("[{name}]"))
-        }
-    }
 }
 
 pub fn effect_filter(effect: &Effect) -> String {
@@ -251,5 +607,36 @@ mod tests {
             release: 0.05,
         });
         assert!(limiter.contains("alimiter=limit=0.89125"));
+    }
+
+    fn source(start: f64, duration: f64) -> Source {
+        Source {
+            path: PathBuf::from("x.wav"),
+            chain: "anull".to_string(),
+            start,
+            duration,
+            duck: false,
+        }
+    }
+
+    #[test]
+    fn windows_cover_the_programme() {
+        assert_eq!(windows(0.0), Vec::new());
+        let windows = windows(SEGMENT * 2.5);
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0], (0.0, SEGMENT));
+        assert_eq!(windows[2], (SEGMENT * 2.0, SEGMENT * 2.5));
+    }
+
+    #[test]
+    fn placement_keeps_only_the_overlap_with_the_window() {
+        let placed = place(&source(110.0, 20.0), (120.0, 240.0)).unwrap();
+        assert!(placed.contains("atrim=start=10:end=20"), "{placed}");
+        assert!(placed.contains("adelay=0|0"), "{placed}");
+        let placed = place(&source(200.0, 20.0), (120.0, 240.0)).unwrap();
+        assert!(placed.contains("atrim=start=0:end=20"), "{placed}");
+        assert!(placed.contains("adelay=80000|80000"), "{placed}");
+        assert!(place(&source(10.0, 20.0), (120.0, 240.0)).is_none());
+        assert!(place(&source(200.0, 20.0), (0.0, 120.0)).is_none());
     }
 }

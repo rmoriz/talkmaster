@@ -58,6 +58,9 @@ enum Command {
         /// Number of speech requests in flight (default: 4).
         #[arg(long)]
         jobs: Option<usize>,
+        /// Keep every take, even when the voice comes back in another register.
+        #[arg(long)]
+        no_voice_guard: bool,
     },
 }
 
@@ -73,7 +76,8 @@ fn main() -> Result<()> {
             tts,
             out,
             jobs,
-        } => render(&doc, force, tts, out, jobs),
+            no_voice_guard,
+        } => render(&doc, force, tts, out, jobs, no_voice_guard),
     }
 }
 
@@ -123,6 +127,7 @@ fn render(
     tts: Option<String>,
     out: Option<PathBuf>,
     jobs: Option<usize>,
+    no_voice_guard: bool,
 ) -> Result<()> {
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
@@ -143,6 +148,7 @@ fn render(
     if let Some(jobs) = jobs {
         config.jobs = jobs;
     }
+    config.voice_guard = !no_voice_guard;
     log::step("synthesize");
     tts::synthesize_all(&mut episode, &root, &config, &mut warnings)?;
 

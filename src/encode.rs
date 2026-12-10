@@ -1,0 +1,296 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+
+use crate::log;
+use crate::model::{Codec, Episode, FileFormat, Output};
+use crate::timeline::{ChapterMark, Resolved};
+
+#[derive(Serialize)]
+struct Cues {
+    duration: f64,
+    chapters: Vec<CueChapter>,
+    ads: Vec<CueAd>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shownotes: Option<CueShownotes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artwork: Option<CueCredit>,
+}
+
+#[derive(Serialize)]
+struct CueShownotes {
+    r#type: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct CueCredit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+}
+
+impl CueCredit {
+    fn from_parts(
+        credit: &Option<String>,
+        copyright: &Option<String>,
+        source: &Option<String>,
+    ) -> Option<Self> {
+        if credit.is_none() && copyright.is_none() && source.is_none() {
+            return None;
+        }
+        Some(CueCredit {
+            credit: credit.clone(),
+            copyright: copyright.clone(),
+            source: source.clone(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct CueChapter {
+    start: f64,
+    end: f64,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    img: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    img_credit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    img_copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    img_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CueAd {
+    start: f64,
+    end: f64,
+    filled: bool,
+}
+
+pub fn encode_all(
+    episode: &Episode,
+    resolved: &Resolved,
+    mix_path: &Path,
+    base: &Path,
+    root: &Path,
+) -> Result<Vec<PathBuf>> {
+    let chapters: Vec<ChapterMark> = resolved
+        .chapters
+        .iter()
+        .filter(|chapter| !chapter.hidden)
+        .cloned()
+        .collect();
+
+    let mut written = Vec::new();
+    for output in &episode.outputs {
+        let target = base.join(&output.file);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let meta = if output.container == FileFormat::Mp4 && output.chapters && !chapters.is_empty()
+        {
+            let path = root.join(".talkmaster").join("chapters.txt");
+            write_meta(
+                &path,
+                &chapters,
+                resolved.duration,
+                episode.title.as_deref(),
+            )?;
+            Some(path)
+        } else {
+            None
+        };
+        log::detail(&format!("encode {}", target.display()));
+        encode_one(episode, output, mix_path, &target, meta.as_deref(), root)?;
+        write_cues(&target, resolved, &chapters, episode)?;
+        written.push(target);
+    }
+    Ok(written)
+}
+
+fn encode_one(
+    episode: &Episode,
+    output: &Output,
+    mix_path: &Path,
+    target: &Path,
+    meta: Option<&Path>,
+    root: &Path,
+) -> Result<()> {
+    let mut args: Vec<String> = vec!["-hide_banner", "-loglevel", "error", "-y"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    args.push("-i".to_string());
+    args.push(mix_path.display().to_string());
+
+    let mut next_input = 1usize;
+    let cover = if output.container == FileFormat::Mp4 && output.artwork {
+        episode
+            .show
+            .artwork
+            .as_ref()
+            .map(|artwork| root.join(artwork))
+    } else {
+        None
+    };
+    let cover_index = cover.as_ref().map(|path| {
+        let index = next_input;
+        next_input += 1;
+        args.push("-i".to_string());
+        args.push(path.display().to_string());
+        index
+    });
+    let meta_index = meta.map(|path| {
+        let index = next_input;
+        args.push("-i".to_string());
+        args.push(path.display().to_string());
+        index
+    });
+
+    args.push("-map".to_string());
+    args.push("0:a:0".to_string());
+    if let Some(index) = cover_index {
+        args.push("-map".to_string());
+        args.push(format!("{index}:v:0"));
+        args.push("-c:v".to_string());
+        args.push("copy".to_string());
+        args.push("-disposition:v:0".to_string());
+        args.push("attached_pic".to_string());
+    }
+
+    let codec = match output.codec {
+        Codec::Aac => "aac",
+        Codec::Pcm => "pcm_s16le",
+        Codec::Flac => "flac",
+        Codec::Mp3 => "libmp3lame",
+    };
+    args.push("-c:a".to_string());
+    args.push(codec.to_string());
+    if output.codec.lossy() {
+        let bitrate = output.bitrate.clone().unwrap_or_else(|| "128k".to_string());
+        args.push("-b:a".to_string());
+        args.push(bitrate);
+    }
+    args.push("-ac".to_string());
+    args.push(output.channels.to_string());
+    if let Some(rate) = output.sample_rate {
+        args.push("-ar".to_string());
+        args.push(rate.to_string());
+    }
+    if let Some(index) = meta_index {
+        args.push("-map_metadata".to_string());
+        args.push(index.to_string());
+    }
+    args.push(target.display().to_string());
+
+    let result = std::process::Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .context("ffmpeg nicht ausführbar")?;
+    if !result.status.success() {
+        bail!(
+            "ffmpeg scheitert für {}: {}",
+            target.display(),
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn write_meta(
+    path: &Path,
+    chapters: &[ChapterMark],
+    duration: f64,
+    title: Option<&str>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = String::from(";FFMETADATA1\n");
+    if let Some(title) = title {
+        out.push_str(&format!("title={}\n", clean(title)));
+    }
+    for (index, chapter) in chapters.iter().enumerate() {
+        let end = chapters
+            .get(index + 1)
+            .map(|next| next.start)
+            .unwrap_or(duration);
+        out.push_str("[CHAPTER]\n");
+        out.push_str("TIMEBASE=1/1000\n");
+        out.push_str(&format!(
+            "START={}\n",
+            (chapter.start * 1000.0).round() as i64
+        ));
+        out.push_str(&format!("END={}\n", (end * 1000.0).round() as i64));
+        out.push_str(&format!("title={}\n", clean(&chapter.title)));
+    }
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
+fn write_cues(
+    target: &Path,
+    resolved: &Resolved,
+    chapters: &[ChapterMark],
+    episode: &Episode,
+) -> Result<()> {
+    let shownotes = episode.shownotes.as_ref().map(|notes| CueShownotes {
+        r#type: match notes.kind {
+            crate::model::ShownotesKind::Text => "text",
+            crate::model::ShownotesKind::Html => "html",
+            crate::model::ShownotesKind::Markdown => "markdown",
+        }
+        .to_string(),
+        text: notes.text.clone(),
+    });
+    let cues = Cues {
+        duration: resolved.duration,
+        chapters: chapters
+            .iter()
+            .enumerate()
+            .map(|(index, chapter)| CueChapter {
+                start: chapter.start,
+                end: chapters
+                    .get(index + 1)
+                    .map(|next| next.start)
+                    .unwrap_or(resolved.duration),
+                title: chapter.title.clone(),
+                img: chapter.img.clone(),
+                img_credit: chapter.img_credit.clone(),
+                img_copyright: chapter.img_copyright.clone(),
+                img_source: chapter.img_source.clone(),
+                url: chapter.url.clone(),
+            })
+            .collect(),
+        ads: resolved
+            .ads
+            .iter()
+            .map(|ad| CueAd {
+                start: ad.start,
+                end: ad.end,
+                filled: ad.filled,
+            })
+            .collect(),
+        shownotes,
+        artwork: CueCredit::from_parts(
+            &episode.show.artwork_credit,
+            &episode.show.artwork_copyright,
+            &episode.show.artwork_source,
+        ),
+    };
+    let path = PathBuf::from(format!("{}.cues.json", target.display()));
+    std::fs::write(path, serde_json::to_string_pretty(&cues)?)?;
+    Ok(())
+}
+
+fn clean(value: &str) -> String {
+    value.replace(['\n', '\r'], " ").replace('=', "-")
+}

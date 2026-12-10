@@ -40,6 +40,9 @@ talkmaster render episode.xml --tts silent
 # Ignore caches and redo everything.
 talkmaster render episode.xml --force
 
+# More requests in flight for a long document.
+talkmaster render episode.xml --jobs 8
+
 # Put outputs somewhere else.
 talkmaster render episode.xml --out build/
 ```
@@ -88,6 +91,11 @@ declared priming conflicts. Each unit is cached by a hash of its text, voice
 identity, style, speed, pitch, and language; changing any of them produces a
 new request, changing position or timing does not.
 
+Units are independent and synthesized in parallel: `--jobs` (or
+`TALKMASTER_JOBS`) sets how many requests are in flight, default 4. Because the
+cache key covers everything that shapes the audio, finish order never matters —
+only the assignment back to the timeline is sequential.
+
 ### Providers
 
 `provider` on a `<voice>` selects a backend:
@@ -96,6 +104,13 @@ new request, changing position or timing does not.
 | --- | --- |
 | `openrouter` | `POST /api/v1/audio/speech`, `response_format: pcm`, 24 kHz mono |
 | `silent` | local silence, for tests and layout work |
+
+`openrouter` sends `voice/@name` as the `voice` field and `@style` as
+`instructions` — that is the contract for models with a voice catalogue. Models
+without one reject both: they are listed in `PROMPT_VOICE_MODELS` and get the
+description prepended to `input` instead, with the text in quotes. Those models
+are asked for `wav` (their PCM header lies about rate and channel count) and the
+answer is levelled to 24 kHz mono before it reaches the cache.
 
 `--tts` overrides the provider for every voice. `TALKMASTER_TTS_ENDPOINT`
 overrides the endpoint. Unknown providers are an error, not a fallback.

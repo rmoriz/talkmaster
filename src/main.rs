@@ -55,6 +55,9 @@ enum Command {
         /// Base directory for output files (default: the document directory).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Number of speech requests in flight (default: 4).
+        #[arg(long)]
+        jobs: Option<usize>,
     },
 }
 
@@ -69,7 +72,8 @@ fn main() -> Result<()> {
             force,
             tts,
             out,
-        } => render(&doc, force, tts, out),
+            jobs,
+        } => render(&doc, force, tts, out, jobs),
     }
 }
 
@@ -113,7 +117,13 @@ fn bill_of_materials(doc: &Path, json: bool, out: Option<PathBuf>) -> Result<()>
     Ok(())
 }
 
-fn render(doc: &Path, force: bool, tts: Option<String>, out: Option<PathBuf>) -> Result<()> {
+fn render(
+    doc: &Path,
+    force: bool,
+    tts: Option<String>,
+    out: Option<PathBuf>,
+    jobs: Option<usize>,
+) -> Result<()> {
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let mut episode = parse::parse_episode(&text)?;
@@ -130,11 +140,11 @@ fn render(doc: &Path, force: bool, tts: Option<String>, out: Option<PathBuf>) ->
     let mut config = tts::Config::from_env();
     config.provider = tts;
     config.force = force;
-    let cache = tts::cache_dir(&root);
+    if let Some(jobs) = jobs {
+        config.jobs = jobs;
+    }
     log::step("synthesize");
-    each_speech_mut(&mut episode.timeline, &mut |speech_block| {
-        tts::synthesize(&snapshot, speech_block, &config, &cache, &mut warnings)
-    })?;
+    tts::synthesize_all(&mut episode, &root, &config, &mut warnings)?;
 
     log::step("resolve timeline");
     let resolved = timeline::resolve(&episode, &root)?;

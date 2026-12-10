@@ -44,11 +44,16 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
     let mut beds = Vec::new();
     for clip in &resolved.clips {
         let source = Source {
-            path: clip.path.clone(),
+            path: if clip.loop_ {
+                prepare_loop(&clip.path, rate, &parts)?
+            } else {
+                clip.path.clone()
+            },
             chain: chain(clip, rate),
             start: clip.start.max(0.0),
             duration: clip.duration,
             duck: clip.duck,
+            loop_: clip.loop_,
         };
         if clip.bed {
             if clip.duration > 0.0 {
@@ -275,6 +280,7 @@ struct Source {
     start: f64,
     duration: f64,
     duck: bool,
+    loop_: bool,
 }
 
 /// The per-clip chain without any placement: trimming, gain, tempo and fades
@@ -312,7 +318,7 @@ fn chain(clip: &crate::timeline::Clip, rate: u32) -> String {
 
 /// What one clip contributes to one window: the part that overlaps it, moved to
 /// its offset inside the window. `None` when the clip does not sound there.
-fn place(source: &Source, window: (f64, f64)) -> Option<String> {
+fn place(source: &Source, window: (f64, f64)) -> Option<(String, bool)> {
     let (from, to) = window;
     let begin = source.start.max(from);
     let end = (source.start + source.duration).min(to);
@@ -321,10 +327,13 @@ fn place(source: &Source, window: (f64, f64)) -> Option<String> {
     }
     let front = begin - source.start;
     let offset = ((begin - from) * 1000.0).round() as u64;
-    Some(format!(
-        "{},atrim=start={front}:end={},asetpts=PTS-STARTPTS,adelay={offset}|{offset}",
-        source.chain,
-        front + (end - begin)
+    Some((
+        format!(
+            "{},atrim=start={front}:end={},asetpts=PTS-STARTPTS,adelay={offset}|{offset}",
+            source.chain,
+            front + (end - begin)
+        ),
+        source.loop_,
     ))
 }
 
@@ -347,9 +356,11 @@ where
         .collect();
     let results = schedule(windows.len(), workers, |index| {
         let window = windows[index];
-        let placed: Vec<(PathBuf, String)> = sources
+        let placed: Vec<(PathBuf, String, bool)> = sources
             .iter()
-            .filter_map(|source| place(source, window).map(|chain| (source.path.clone(), chain)))
+            .filter_map(|source| {
+                place(source, window).map(|(chain, loop_)| (source.path.clone(), chain, loop_))
+            })
             .collect();
         if placed.is_empty() {
             return Ok(());
@@ -365,7 +376,7 @@ where
 }
 
 fn mix_window(
-    placed: &[(PathBuf, String)],
+    placed: &[(PathBuf, String, bool)],
     window: (f64, f64),
     rate: u32,
     sidechain: Option<&Path>,
@@ -374,8 +385,8 @@ fn mix_window(
     let mut args = args();
     let mut filters = Vec::new();
     let mut labels = Vec::new();
-    for (index, (path, chain)) in placed.iter().enumerate() {
-        let input = input(&mut args, path);
+    for (index, (path, chain, loop_)) in placed.iter().enumerate() {
+        let input = input(&mut args, path, *loop_);
         let label = format!("[c{index}]");
         filters.push(format!("[{input}:a]{chain}{label}"));
         labels.push(label);
@@ -389,7 +400,7 @@ fn mix_window(
         bus = "[bus]".to_string();
     }
     if let Some(sidechain) = sidechain {
-        let input = input(&mut args, sidechain);
+        let input = input(&mut args, sidechain, false);
         let length = window.1 - window.0;
         filters.push(format!(
             "[{input}:a]apad=whole_dur={length},atrim=0:{length},asetpts=PTS-STARTPTS[side]"
@@ -429,7 +440,7 @@ fn amix(files: &[PathBuf], count: usize, rate: u32, length: f64, target: &Path) 
     let mut args = args();
     let mut labels = Vec::new();
     for file in files {
-        let index = input(&mut args, file);
+        let index = input(&mut args, file, false);
         labels.push(format!("[{index}:a]"));
     }
     args.extend([
@@ -512,8 +523,74 @@ fn inputs(args: &[String]) -> usize {
     args.iter().filter(|argument| *argument == "-i").count()
 }
 
-fn input(args: &mut Vec<String>, path: &Path) -> usize {
+/// `loop_` reads the input without an end: the clip's own `atrim` cuts it, and
+/// a bed that repeats arrives here already crossfaded at its seam.
+/// Turn a short asset into a seamless loop by crossfading it against itself.
+///
+/// The period ends where the crossfade begins, so the blend region contains
+/// the tail fading out and the head fading in: the material at the seam is the
+/// same on both sides, and the file can then be read with `-stream_loop -1`
+/// without a click. Written once per bed into the parts directory.
+fn prepare_loop(source: &Path, rate: u32, parts: &Path) -> Result<PathBuf> {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let target = parts.join(format!("loop-{}.wav", COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let length = probe_duration(source)?;
+    // Two crossfades need a quarter of the material; below that the file is
+    // short enough that a butt joint is the lesser evil.
+    let crossfade = 0.02_f64.min(length / 4.0);
+    if crossfade < 0.01 {
+        std::fs::copy(source, &target)?;
+        return Ok(target);
+    }
+    let start = length - crossfade;
+    let format = format!("aresample={rate},aformat=sample_fmts=fltp:channel_layouts=stereo");
+    let filter = format!(
+        "[0:a]{format},asplit=3[t0][t1][t2];\
+         [t0]atrim=start={start}:end={length},asetpts=PTS-STARTPTS[out];\
+         [t1]atrim=start=0:end={crossfade},asetpts=PTS-STARTPTS[head];\
+         [t2]atrim=start={crossfade}:end={start},asetpts=PTS-STARTPTS[main];\
+         [out][head]acrossfade=d={crossfade}:c1=tri:c2=tri[seam];\
+         [seam][main]concat=n=2:v=0:a=1[prepared]"
+    );
+    let mut command = args();
+    command.extend(["-i".to_string(), source.display().to_string()]);
+    command.extend([
+        "-filter_complex".to_string(),
+        filter,
+        "-map".to_string(),
+        "[prepared]".to_string(),
+        "-c:a".to_string(),
+        "pcm_s16le".to_string(),
+        target.display().to_string(),
+    ]);
+    run(&command)?;
+    Ok(target)
+}
+
+fn probe_duration(path: &Path) -> Result<f64> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(path)
+        .output()
+        .context("ffprobe nicht ausführbar")?;
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .with_context(|| format!("ffprobe ohne Dauer für {}", path.display()))
+}
+
+fn input(args: &mut Vec<String>, path: &Path, loop_: bool) -> usize {
     let index = inputs(args);
+    if loop_ {
+        args.extend(["-stream_loop".to_string(), "-1".to_string()]);
+    }
     args.extend(["-i".to_string(), path.display().to_string()]);
     index
 }
@@ -616,6 +693,7 @@ mod tests {
             start,
             duration,
             duck: false,
+            loop_: false,
         }
     }
 
@@ -630,13 +708,21 @@ mod tests {
 
     #[test]
     fn placement_keeps_only_the_overlap_with_the_window() {
-        let placed = place(&source(110.0, 20.0), (120.0, 240.0)).unwrap();
+        let placed = place(&source(110.0, 20.0), (120.0, 240.0)).unwrap().0;
         assert!(placed.contains("atrim=start=10:end=20"), "{placed}");
         assert!(placed.contains("adelay=0|0"), "{placed}");
-        let placed = place(&source(200.0, 20.0), (120.0, 240.0)).unwrap();
+        let placed = place(&source(200.0, 20.0), (120.0, 240.0)).unwrap().0;
         assert!(placed.contains("atrim=start=0:end=20"), "{placed}");
         assert!(placed.contains("adelay=80000|80000"), "{placed}");
         assert!(place(&source(10.0, 20.0), (120.0, 240.0)).is_none());
         assert!(place(&source(200.0, 20.0), (0.0, 120.0)).is_none());
+    }
+
+    #[test]
+    fn placement_carries_the_loop_flag() {
+        let mut looped = source(0.0, 20.0);
+        looped.loop_ = true;
+        assert!(place(&looped, (0.0, 120.0)).unwrap().1);
+        assert!(!place(&source(0.0, 20.0), (0.0, 120.0)).unwrap().1);
     }
 }

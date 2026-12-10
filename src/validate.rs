@@ -78,7 +78,10 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
             }
         }
         Node::Bed(bed) => {
-            asset(root, &bed.src)?;
+            let path = asset(root, &bed.src)?;
+            if bed.loop_ && duration_of(&path)? <= 0.0 {
+                bail!("<bed loop=\"true\"> mit leerer Datei: {}", bed.src);
+            }
         }
         Node::Separator(sep) => {
             if episode.pool(&sep.pool).is_none() {
@@ -257,6 +260,33 @@ fn asset(root: &Path, value: &str) -> Result<PathBuf> {
         bail!("kein reguläre Datei: {value}");
     }
     Ok(canonical)
+}
+
+/// Duration in seconds, used where a rule needs to look inside the file.
+fn duration_of(path: &Path) -> Result<f64> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(path)
+        .output()
+        .context("ffprobe nicht ausführbar")?;
+    if !output.status.success() {
+        bail!(
+            "ffprobe scheitert für {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0.0))
 }
 
 fn relative(value: &str) -> Result<PathBuf> {

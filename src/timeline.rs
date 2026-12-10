@@ -18,6 +18,7 @@ pub struct Clip {
     pub role: Role,
     pub bed: bool,
     pub duck: bool,
+    pub loop_: bool,
     pub trim: Option<(f64, f64)>,
     pub speed: f64,
 }
@@ -257,6 +258,7 @@ impl<'a> Resolver<'a> {
                         role: Role::Voice,
                         bed: false,
                         duck: false,
+                        loop_: false,
                         trim: None,
                         speed: speech
                             .style
@@ -285,6 +287,7 @@ impl<'a> Resolver<'a> {
                     role: audio.role,
                     bed: false,
                     duck: false,
+                    loop_: false,
                     trim: audio.trim,
                     speed: 1.0,
                 });
@@ -308,6 +311,7 @@ impl<'a> Resolver<'a> {
                     role: item.role,
                     bed: false,
                     duck: false,
+                    loop_: false,
                     trim: item.trim,
                     speed: 1.0,
                 });
@@ -334,6 +338,7 @@ impl<'a> Resolver<'a> {
             role: Role::Music,
             bed: true,
             duck: bed.duck,
+            loop_: bed.loop_,
             trim: None,
             speed: 1.0,
         });

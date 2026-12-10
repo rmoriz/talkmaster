@@ -201,6 +201,7 @@ pub struct Bed {
     pub source: Option<String>,
     pub gain: f64,
     pub duck: bool,
+    pub loop_: bool,
     pub fade_in: f64,
     pub fade_out: f64,
 }

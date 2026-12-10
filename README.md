@@ -132,7 +132,10 @@ overrides the endpoint. Unknown providers are an error, not a fallback.
 
 Voices, music/effects, and beds are mixed as separate buses. Beds duck under
 voice using a sidechain compressor. Fades, gains, trims, and playback speed are
-applied per clip. The result is normalized to the document's LUFS target.
+applied per clip. A bed with `loop="true"` is prepared once: its file is
+crossfaded against itself by 20 ms, so the seam is click-free, and the result is
+read without an end and cut at the bed's resolved length. The result is
+normalized to the document's LUFS target.
 
 The programme is mixed in windows of two minutes, in parallel: only the clips
 that sound inside a window enter its graph, otherwise every clip would be padded

@@ -545,7 +545,7 @@ fn container(node: roxmltree::Node, inherited: &Style) -> Result<Container> {
     };
     let effective = inherited.inherit(&style(node)?);
     let children = elements(node)
-        .map(|child| build_node(child, if is_par { "par" } else { "seq" }, &effective))
+        .map(|child| build_node(child, node.tag_name().name(), &effective))
         .collect::<Result<Vec<_>>>()?;
     Ok(Container {
         timing: timing(node)?,
@@ -715,6 +715,7 @@ fn parse_bed(node: roxmltree::Node) -> Result<Bed> {
             "source",
             "gain",
             "duck",
+            "loop",
             "fade-in",
             "fade-out",
         ],
@@ -727,6 +728,7 @@ fn parse_bed(node: roxmltree::Node) -> Result<Bed> {
         source: optional(node, "source"),
         gain: number(node, "gain")?.unwrap_or(0.0),
         duck: boolean(node, "duck", true)?,
+        loop_: boolean(node, "loop", false)?,
         fade_in: duration_attr(node, "fade-in")?.unwrap_or(0.0),
         fade_out: duration_attr(node, "fade-out")?.unwrap_or(0.0),
     })

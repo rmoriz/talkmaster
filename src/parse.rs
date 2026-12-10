@@ -200,7 +200,15 @@ fn parse_sounds(node: roxmltree::Node) -> Result<Vec<Pool>> {
         }
         forbid_attrs(
             pool,
-            &["id", "order", "gain", "gap", "credit", "copyright", "source"],
+            &[
+                "id",
+                "order",
+                "gain",
+                "gap",
+                "credit",
+                "copyright",
+                "source",
+            ],
         )?;
         let order = match pool.attribute("order") {
             None | Some("cycle") => Order::Cycle,
@@ -352,7 +360,10 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
                 });
             }
             "compressor" => {
-                forbid_attrs(child, &["threshold", "ratio", "attack", "release", "makeup"])?;
+                forbid_attrs(
+                    child,
+                    &["threshold", "ratio", "attack", "release", "makeup"],
+                )?;
                 effects.push(Effect::Compressor {
                     threshold: number(child, "threshold")?.context("compressor ohne threshold")?,
                     ratio: number(child, "ratio")?.unwrap_or(2.0),
@@ -388,6 +399,25 @@ fn parse_timeline(node: roxmltree::Node) -> Result<Node> {
     build_node(seq, "timeline", &Style::default())
 }
 
+fn video_size(out: roxmltree::Node) -> Result<Option<(u32, u32)>> {
+    let Some(value) = out.attribute("video") else {
+        return Ok(None);
+    };
+    let (width, height) = value
+        .split_once('x')
+        .with_context(|| format!("video braucht WIDTHxHEIGHT: {value}"))?;
+    let width: u32 = width
+        .parse()
+        .with_context(|| format!("Video-Breite ist keine Zahl: {value}"))?;
+    let height: u32 = height
+        .parse()
+        .with_context(|| format!("Video-Höhe ist keine Zahl: {value}"))?;
+    if width == 0 || height == 0 {
+        bail!("Video-Maße müssen positiv sein: {value}");
+    }
+    Ok(Some((width, height)))
+}
+
 fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
     forbid_attrs(node, &[])?;
     let mut outputs = Vec::new();
@@ -406,6 +436,8 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
                 "sample-rate",
                 "chapters",
                 "artwork",
+                "video",
+                "image",
             ],
         )?;
         let container = match required(out, "container")?.as_str() {
@@ -432,6 +464,8 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
             sample_rate: number(out, "sample-rate")?.map(|v| v as u32),
             chapters: boolean(out, "chapters", true)?,
             artwork: boolean(out, "artwork", true)?,
+            video: video_size(out)?,
+            image: optional(out, "image"),
         });
     }
     if outputs.is_empty() {
@@ -627,8 +661,18 @@ fn parse_audio(node: roxmltree::Node) -> Result<Audio> {
     forbid_attrs(
         node,
         &[
-            "id", "begin", "end", "src", "credit", "copyright", "source", "role", "gain",
-            "trim", "fade-in", "fade-out",
+            "id",
+            "begin",
+            "end",
+            "src",
+            "credit",
+            "copyright",
+            "source",
+            "role",
+            "gain",
+            "trim",
+            "fade-in",
+            "fade-out",
         ],
     )?;
     let role = match node.attribute("role") {
@@ -662,8 +706,17 @@ fn parse_bed(node: roxmltree::Node) -> Result<Bed> {
     forbid_attrs(
         node,
         &[
-            "id", "begin", "end", "src", "credit", "copyright", "source", "gain", "duck",
-            "fade-in", "fade-out",
+            "id",
+            "begin",
+            "end",
+            "src",
+            "credit",
+            "copyright",
+            "source",
+            "gain",
+            "duck",
+            "fade-in",
+            "fade-out",
         ],
     )?;
     Ok(Bed {
@@ -793,6 +846,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_video_output() {
+        let with_video = DOCUMENT.replace(
+            r#"<output file="out.wav" container="wav" codec="pcm" chapters="false" artwork="false"/>"#,
+            r#"<output file="out.mp4" container="mp4" codec="aac" video="1080x1920" image="frame.png" chapters="false"/>"#,
+        );
+        let episode = parse_episode(&with_video).unwrap();
+        assert_eq!(episode.outputs[0].video, Some((1080, 1920)));
+        assert_eq!(episode.outputs[0].image.as_deref(), Some("frame.png"));
+    }
+
+    #[test]
+    fn rejects_a_video_size_without_height() {
+        let broken = DOCUMENT.replace(
+            r#"<output file="out.wav" container="wav" codec="pcm" chapters="false" artwork="false"/>"#,
+            r#"<output file="out.mp4" container="mp4" codec="aac" video="1080"/>"#,
+        );
+        let error = parse_episode(&broken).unwrap_err().to_string();
+        assert!(error.contains("WIDTHxHEIGHT"), "{error}");
+    }
+
+    #[test]
     fn parses_a_postproduction_chain() {
         let with_chain = DOCUMENT.replace(
             "<timeline>",
@@ -824,7 +898,10 @@ mod tests {
         assert_eq!(notes.text, "Notes here.");
         assert_eq!(notes.kind, crate::model::ShownotesKind::Markdown);
         assert_eq!(episode.show.artwork_credit.as_deref(), Some("Artist"));
-        assert_eq!(episode.show.artwork_source.as_deref(), Some("https://example.org/art"));
+        assert_eq!(
+            episode.show.artwork_source.as_deref(),
+            Some("https://example.org/art")
+        );
     }
 
     #[test]

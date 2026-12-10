@@ -145,6 +145,18 @@ so a publisher can place markers or replace a filled ad without parsing the
 document again. The sidecar also carries show notes and the credits attached
 to the artwork and chapter images.
 
+### Video outputs
+
+`video="WIDTHxHEIGHT"` turns an MP4 output into a video for feeds that take no
+bare audio, usually vertical (`1080x1920`). One still image covers the frame for
+the whole programme and the mix stays the audio track, so nothing is
+re-synthesized. The image is `image` on the output, otherwise the show artwork;
+without either, `check` fails. A mismatched aspect ratio is padded with a
+blurred copy of the image instead of being stretched. The picture is framed once
+and only repeated afterwards — 10 fps is smooth enough for a still and keeps the
+encode short. H.264 with `faststart`, audio unchanged from the mix. Chapter marks
+are usually pointless in a feed player, so set `chapters="false"` there.
+
 ## Known gaps
 
 - `<say-as>` is recognized, validated, and reported as a warning, but not yet
@@ -155,7 +167,8 @@ to the artwork and chapter images.
   count as sentence ends.
 - `endsync="first"` is implemented as "earliest child end"; a bed cannot be the
   `endsync` target.
-- Only `mp4` carries chapters/artwork; other containers ignore them.
+- Only `mp4` carries chapters/artwork; other containers ignore them. Video
+  outputs come from `mp4` only (`video` elsewhere is a check error).
 - No feed generation, upload, or chapter-image URL rewriting. Those belong to a
   publisher.
 

@@ -159,6 +159,10 @@ mod tests {
         let second = entries.iter().find(|e| e.file == "b.wav").unwrap();
         assert_eq!(second.credit.as_deref(), Some("Item credit"));
         assert_eq!(second.copyright.as_deref(), Some("Pool rights"));
-        assert!(entries.iter().any(|e| e.kind == "chapter-image" && e.credit.as_deref() == Some("Photo by B")));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == "chapter-image" && e.credit.as_deref() == Some("Photo by B"))
+        );
     }
 }

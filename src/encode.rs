@@ -7,6 +7,10 @@ use crate::log;
 use crate::model::{Codec, Episode, FileFormat, Output};
 use crate::timeline::{ChapterMark, Resolved};
 
+/// Frame rate of a video output. The picture never changes, so this only has to
+/// be smooth enough for a feed player, not the 25 or 30 of real footage.
+const VIDEO_FPS: usize = 10;
+
 #[derive(Serialize)]
 struct Cues {
     duration: f64,
@@ -109,7 +113,15 @@ pub fn encode_all(
             None
         };
         log::detail(&format!("encode {}", target.display()));
-        encode_one(episode, output, mix_path, &target, meta.as_deref(), root)?;
+        encode_one(
+            episode,
+            output,
+            mix_path,
+            &target,
+            meta.as_deref(),
+            root,
+            resolved.duration,
+        )?;
         write_cues(&target, resolved, &chapters, episode)?;
         written.push(target);
     }
@@ -123,6 +135,7 @@ fn encode_one(
     target: &Path,
     meta: Option<&Path>,
     root: &Path,
+    duration: f64,
 ) -> Result<()> {
     let mut args: Vec<String> = vec!["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
@@ -131,8 +144,27 @@ fn encode_one(
     args.push("-i".to_string());
     args.push(mix_path.display().to_string());
 
-    let mut next_input = 1usize;
-    let cover = if output.container == FileFormat::Mp4 && output.artwork {
+    // A video output shows one still image for the full programme. The image is
+    // read as a single frame and repeated inside the filter graph: an input that
+    // already yields every frame would run the framing (blur, scale, overlay) on
+    // each of them, for a picture that never changes.
+    let still = match output.video {
+        Some(_) => output
+            .image
+            .as_ref()
+            .or(episode.show.artwork.as_ref())
+            .map(|image| root.join(image)),
+        None => None,
+    };
+    if let Some(path) = &still {
+        args.push("-framerate".to_string());
+        args.push(VIDEO_FPS.to_string());
+        args.push("-i".to_string());
+        args.push(path.display().to_string());
+    }
+
+    let mut next_input = 1 + usize::from(still.is_some());
+    let cover = if output.container == FileFormat::Mp4 && output.artwork && output.video.is_none() {
         episode
             .show
             .artwork
@@ -157,6 +189,41 @@ fn encode_one(
 
     args.push("-map".to_string());
     args.push("0:a:0".to_string());
+    if let (Some((width, height)), true) = (output.video, still.is_some()) {
+        // S28 guarantees an image; the frame gets a blurred enlargement of it
+        // behind the untouched aspect ratio of the image itself. Only one frame
+        // ever passes the graph, the loop below repeats it for the programme.
+        let filter = format!(
+            "[1:v]split=2[bg][fg];\
+             [bg]scale={width}:{height}:force_original_aspect_ratio=increase,\
+             crop={width}:{height},boxblur=luma_radius=40:luma_power=2,\
+             eq=brightness=-0.06[bgb];\
+             [fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fgs];\
+             [bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p,\
+             loop=loop=-1:size=1:start=0,fps={VIDEO_FPS}[v]"
+        );
+        args.push("-filter_complex".to_string());
+        args.push(filter);
+        args.push("-map".to_string());
+        args.push("[v]".to_string());
+        args.push("-c:v".to_string());
+        args.push("libx264".to_string());
+        args.push("-preset".to_string());
+        // Nothing moves, so the cheap preset, a still-image tune, and a normal
+        // CRF cost barely any size while keeping the run short.
+        args.push("veryfast".to_string());
+        args.push("-tune".to_string());
+        args.push("stillimage".to_string());
+        args.push("-crf".to_string());
+        args.push("20".to_string());
+        args.push("-profile:v".to_string());
+        args.push("high".to_string());
+        args.push("-t".to_string());
+        args.push(format!("{duration:.3}"));
+        args.push("-shortest".to_string());
+        args.push("-movflags".to_string());
+        args.push("+faststart".to_string());
+    }
     if let Some(index) = cover_index {
         args.push("-map".to_string());
         args.push(format!("{index}:v:0"));

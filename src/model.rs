@@ -381,11 +381,30 @@ pub struct Postproduction {
 
 #[derive(Debug, Clone)]
 pub enum Effect {
-    HighPass { frequency: f64 },
-    LowPass { frequency: f64 },
-    Equalizer { kind: EqKind, frequency: f64, gain: f64, q: Option<f64> },
-    Compressor { threshold: f64, ratio: f64, attack: f64, release: f64, makeup: f64 },
-    Limiter { ceiling: f64, attack: f64, release: f64 },
+    HighPass {
+        frequency: f64,
+    },
+    LowPass {
+        frequency: f64,
+    },
+    Equalizer {
+        kind: EqKind,
+        frequency: f64,
+        gain: f64,
+        q: Option<f64>,
+    },
+    Compressor {
+        threshold: f64,
+        ratio: f64,
+        attack: f64,
+        release: f64,
+        makeup: f64,
+    },
+    Limiter {
+        ceiling: f64,
+        attack: f64,
+        release: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +424,10 @@ pub struct Output {
     pub sample_rate: Option<u32>,
     pub chapters: bool,
     pub artwork: bool,
+    /// Frame size of a video output; `None` keeps the output audio-only.
+    pub video: Option<(u32, u32)>,
+    /// Still image for a video output; falls back to the show artwork.
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6,12 +6,7 @@ use crate::log;
 use crate::model::{Effect, EqKind, Mix, Postproduction, Role};
 use crate::timeline::Resolved;
 
-pub fn mix(
-    resolved: &Resolved,
-    mix: &Mix,
-    post: &Postproduction,
-    target: &Path,
-) -> Result<()> {
+pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path) -> Result<()> {
     if resolved.clips.is_empty() {
         bail!("keine Clips zum Mischen");
     }

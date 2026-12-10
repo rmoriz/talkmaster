@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use regex::{Regex, RegexBuilder};
 
-use crate::model::*;
 use crate::log;
+use crate::model::*;
 use crate::parse::SPLICE_GAP;
 
 pub fn prepare(

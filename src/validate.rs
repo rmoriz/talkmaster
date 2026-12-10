@@ -187,6 +187,22 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
         if output.bitrate.is_some() && !output.codec.lossy() {
             bail!("Bitrate bei verlustfreier Ausgabe: {}", output.file);
         }
+        if output.video.is_some() && output.container != FileFormat::Mp4 {
+            bail!("video nur bei mp4: {}", output.file);
+        }
+        if output.video.is_some() {
+            // S28: a video output needs an image of its own or the show artwork.
+            let image = output
+                .image
+                .as_deref()
+                .or(episode.show.artwork.as_deref())
+                .with_context(|| {
+                    format!("Video ohne Bild (image oder artwork): {}", output.file)
+                })?;
+            asset(root, image)?;
+        } else if let Some(image) = &output.image {
+            asset(root, image)?;
+        }
         let _ = root;
     }
     Ok(())
@@ -277,4 +293,63 @@ fn check_date(value: &str) -> Result<()> {
         bail!("Datum: Tag außerhalb des Monats: {value}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<episode xmlns="urn:podml:1" version="1" date="2026-01-12" lang="en">
+  <show name="Minimal"><artwork src="cover.png"/></show>
+  <voices>
+    <voice id="host" provider="silent" model="m" name="n"/>
+  </voices>
+  <timeline>
+    <seq>
+      <speech speaker="host">Hello.</speech>
+    </seq>
+  </timeline>
+  <outputs>
+    <output file="out.mp4" container="mp4" codec="aac" video="1080x1920" chapters="false"/>
+  </outputs>
+</episode>
+"#;
+
+    fn document() -> crate::model::Episode {
+        crate::parse::parse_episode(DOCUMENT).unwrap()
+    }
+
+    fn root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("talkmaster-validate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let _ = std::fs::write(root.join("cover.png"), b"not really a png");
+        root.canonicalize().unwrap_or(root)
+    }
+
+    #[test]
+    fn accepts_a_video_output_that_falls_back_to_the_show_artwork() {
+        validate(&document(), &root()).unwrap();
+    }
+
+    #[test]
+    fn rejects_video_on_a_wav_output() {
+        let broken = DOCUMENT.replace(
+            r#"<output file="out.mp4" container="mp4" codec="aac" video="1080x1920" chapters="false"/>"#,
+            r#"<output file="out.wav" container="wav" codec="pcm" video="1080x1920"/>"#,
+        );
+        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("video nur bei mp4"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_video_output_without_any_image() {
+        let broken = DOCUMENT.replace("<artwork src=\"cover.png\"/>", "");
+        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Video ohne Bild"), "{error}");
+    }
 }

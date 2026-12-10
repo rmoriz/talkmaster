@@ -1,5 +1,5 @@
-use std::io::Write;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -218,11 +218,7 @@ impl Collector<'_> {
 
 /// Drain the job list from `workers` threads. Cached units are skipped and stay
 /// `None`; everything else records its own outcome.
-fn execute(
-    jobs: &[UnitJob],
-    workers: usize,
-    config: &Config,
-) -> Vec<Mutex<Option<Result<()>>>> {
+fn execute(jobs: &[UnitJob], workers: usize, config: &Config) -> Vec<Mutex<Option<Result<()>>>> {
     let results: Vec<Mutex<Option<Result<()>>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -250,9 +246,7 @@ fn execute(
 fn synthesize_unit(job: &UnitJob, config: &Config) -> Result<()> {
     let pcm = match job.provider.as_str() {
         "silent" => silent(&job.text),
-        "openrouter" => {
-            openrouter(&job.text, &job.voice, job.style.as_deref(), config)?
-        }
+        "openrouter" => openrouter(&job.text, &job.voice, job.style.as_deref(), config)?,
         other => bail!("unbekannter TTS-Anbieter: {other}"),
     };
     write_wav(&job.file, &pcm)
@@ -286,10 +280,7 @@ fn assign(
             for (offset, job) in jobs[start..start + len].iter().enumerate() {
                 let source = job.duplicate_of.unwrap_or(start + offset);
                 if !job.cached && job.duplicate_of.is_none() {
-                    let outcome = results[source]
-                        .lock()
-                        .ok()
-                        .and_then(|mut slot| slot.take());
+                    let outcome = results[source].lock().ok().and_then(|mut slot| slot.take());
                     match outcome {
                         Some(Ok(())) => {}
                         Some(Err(error)) => return Err(error),
@@ -659,10 +650,7 @@ mod tests {
         let speeches = speeches(&episode.timeline);
         assert_eq!(speeches.len(), 2);
         assert_eq!(speeches[0].unit_files[0], speeches[1].unit_files[0]);
-        assert_eq!(
-            speeches[0].unit_durations[0],
-            speeches[1].unit_durations[0]
-        );
+        assert_eq!(speeches[0].unit_durations[0], speeches[1].unit_durations[0]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

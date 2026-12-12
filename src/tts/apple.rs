@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -13,7 +13,7 @@ use crate::tts::to_mix_rate;
 /// fixed-offset header strip).
 pub fn synthesize(voice: &Voice, text: &str, cache_file: &Path) -> Result<Vec<u8>> {
     ensure_macos()?;
-    let temp = cache_file.with_extension("say.wav");
+    let temp = temp_path(cache_file);
     let output = run(voice, text, &temp)?;
     let read = std::fs::read(&temp);
     let _ = std::fs::remove_file(&temp);
@@ -25,10 +25,28 @@ pub fn synthesize(voice: &Voice, text: &str, cache_file: &Path) -> Result<Vec<u8
         );
     }
     let wav = read.with_context(|| format!("say lieferte kein Audio für Stimme {}", voice.name))?;
+    transcode(&wav, &voice.name)
+}
+
+/// Decode the WAV `say` wrote and refuse a take without samples. `say` exits 0
+/// and writes a header-only file when the input produces no speech, so an empty
+/// picture here is the real "no audio" signal and must not be cached.
+fn transcode(wav: &[u8], name: &str) -> Result<Vec<u8>> {
     if wav.is_empty() {
-        bail!("say lieferte kein Audio für Stimme {}", voice.name);
+        bail!("say lieferte kein Audio für Stimme {name}");
     }
-    to_mix_rate(&wav)
+    let pcm = to_mix_rate(wav)?;
+    if pcm.is_empty() {
+        bail!("say lieferte kein Audio für Stimme {name}");
+    }
+    Ok(pcm)
+}
+
+/// Unit keys are unique per render, but the same key can be requested by two
+/// concurrent renders over one cache directory. The process id keeps their
+/// temp files apart; the file is removed after every attempt, success or not.
+fn temp_path(cache_file: &Path) -> PathBuf {
+    cache_file.with_extension(format!("say.{}.wav", std::process::id()))
 }
 
 fn run(voice: &Voice, text: &str, output_path: &Path) -> Result<std::process::Output> {
@@ -108,8 +126,10 @@ fn is_locale(token: &str) -> bool {
     };
     (2..=3).contains(&language.len())
         && language.bytes().all(|byte| byte.is_ascii_alphabetic())
-        && region.len() == 2
-        && region.bytes().all(|byte| byte.is_ascii_uppercase())
+        && (2..=3).contains(&region.len())
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 /// `say` silently falls back to the system default for an unknown voice, so the
@@ -141,7 +161,8 @@ mod tests {
         let text = "Anna                de_DE    # Hallo! Ich heiße Anna.\n\
                     Anna (Premium)      de_DE    # Hallo! Ich heiße Anna.\n\
                     Eddy (Deutsch (Deutschland)) de_DE    # Hallo! Ich heiße Eddy.\n\
-                    Bad News            en_US    # Hello! My name is Bad News.\n";
+                    Bad News            en_US    # Hello! My name is Bad News.\n\
+                    Majed               ar_001   # مرحبًا! اسمي ماجد.\n";
         assert_eq!(
             parse_voices(text),
             vec![
@@ -149,8 +170,48 @@ mod tests {
                 "Anna (Premium)".to_string(),
                 "Eddy (Deutsch (Deutschland))".to_string(),
                 "Bad News".to_string(),
+                "Majed".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn check_installed_accepts_a_three_digit_region() {
+        assert!(check_installed(&["Majed".to_string()], &["Majed".to_string()]).is_ok());
+    }
+
+    /// `say` exits 0 on input that produces no speech and writes a 4096-byte
+    /// header-only WAV (fmt + FLLR + empty data). The WAV is never empty, so the
+    /// picture has to be checked after decoding.
+    fn header_only_wav() -> Vec<u8> {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(4096u32 - 8).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&24_000u32.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"FLLR");
+        wav.extend_from_slice(&4044u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 4044]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        wav
+    }
+
+    #[test]
+    fn a_header_only_wav_is_reported_as_no_audio() {
+        if !have_ffmpeg() {
+            eprintln!("übersprungen: kein ffmpeg");
+            return;
+        }
+        let error = transcode(&header_only_wav(), "Anna").unwrap_err();
+        assert!(error.to_string().contains("kein Audio"), "{error}");
     }
 
     #[test]
@@ -221,20 +282,81 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("talkmaster-apple-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        // A second identical take gives the WAV. Its declared data size is the
+        // only honest expectation: `say` puts an FLLR chunk before the samples,
+        // so a fixed 44-byte header strip would still look like plausible audio.
+        let probe = dir.join("probe.wav");
+        run(&voice(name), "Hallo Welt.", &probe).unwrap();
+        let wav = std::fs::read(&probe).unwrap();
+        let declared = data_len(&wav);
+        assert!(declared > 0, "Test-WAV ohne data-Chunk");
+
         let cache_file = dir.join("unit.wav");
         let pcm = synthesize(&voice(name), "Hallo Welt.", &cache_file).unwrap();
         assert!(!pcm.is_empty());
         assert!(!pcm.starts_with(b"RIFF"));
         assert_eq!(pcm.len() % 2, 0);
+        assert_eq!(
+            pcm.len(),
+            declared,
+            "PCM muss genau der data-Chunk sein, nicht der Rest nach einem festen Kopf"
+        );
         assert!(
             pcm.len() as f64 / 2.0 / crate::tts::TTS_RATE as f64 > 0.2,
             "zu kurz: {} bytes",
             pcm.len()
         );
         assert!(
-            !cache_file.with_extension("say.wav").exists(),
+            !temp_path(&cache_file).exists(),
             "temporäre Datei liegt noch herum"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn data_len(wav: &[u8]) -> usize {
+        let mut offset = 12;
+        while offset + 8 <= wav.len() {
+            let id = &wav[offset..offset + 4];
+            let size = u32::from_le_bytes(wav[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            if id == b"data" {
+                return size;
+            }
+            offset += 8 + size + (size & 1);
+        }
+        0
+    }
+
+    #[test]
+    fn the_temp_file_names_the_process() {
+        let temp = temp_path(std::path::Path::new("/nonexistent/abc.wav"));
+        assert_eq!(
+            temp,
+            std::path::PathBuf::from(format!(
+                "/nonexistent/abc.say.{}.wav",
+                std::process::id()
+            ))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_take_without_speech_is_refused_end_to_end() {
+        let Ok(installed) = installed_voices() else {
+            return;
+        };
+        let Some(name) = ["Anna (Premium)", "Anna (Enhanced)", "Anna", "Samantha", "Alex"]
+            .into_iter()
+            .find(|name| installed.iter().any(|voice| voice == name))
+        else {
+            return;
+        };
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("talkmaster-apple-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let error = synthesize(&voice(name), "\u{200b}", &dir.join("unit.wav")).unwrap_err();
+        assert!(error.to_string().contains("kein Audio"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

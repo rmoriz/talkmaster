@@ -149,7 +149,12 @@ fn parse_show(node: roxmltree::Node) -> Result<Show> {
                         "color",
                     ],
                 )?;
-                show.artwork = Some(required(child, "src")?);
+                // Reserved words are trimmed; a file path is kept verbatim.
+                let src = required(child, "src")?;
+                show.artwork = Some(match Artwork::parse(&src) {
+                    Some(_) => src.trim().to_string(),
+                    None => src,
+                });
                 show.artwork_credit = optional(child, "credit");
                 show.artwork_copyright = optional(child, "copyright");
                 show.artwork_source = optional(child, "source");
@@ -959,6 +964,24 @@ mod tests {
         );
         assert!(episode.show.artwork_prompt.is_none());
         assert!(episode.show.artwork_provider.is_none());
+
+        let padded = DOCUMENT.replace(
+            "<show name=\"Minimal\"/>",
+            "<show name=\"Minimal\"><artwork src=\" card \"/></show>",
+        );
+        assert_eq!(
+            parse_episode(&padded).unwrap().show.artwork.as_deref(),
+            Some("card")
+        );
+        let spaced = DOCUMENT.replace(
+            "<show name=\"Minimal\"/>",
+            "<show name=\"Minimal\"><artwork src=\"auto\" prompt=\"x\"/></show>",
+        );
+        let raw = spaced.replace("src=\"auto\"", "src=\" auto \"");
+        assert_eq!(
+            parse_episode(&raw).unwrap().show.artwork.as_deref(),
+            Some("auto")
+        );
     }
 
     #[test]

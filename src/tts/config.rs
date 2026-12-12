@@ -264,6 +264,16 @@ impl Providers {
             .map_err(|error| anyhow::anyhow!("konfiguration {}: {error}", path.display()))
     }
 
+    /// The kind behind a provider name: a `talkmaster.toml` entry wins over a
+    /// built-in name, exactly as `resolve` does, but nothing is resolved and no
+    /// key or base URL is read. Used by policy decisions (`check`, `bom`).
+    pub fn kind(&self, name: &str) -> Option<Kind> {
+        match self.entries.get(name) {
+            Some(entry) => Some(entry.kind),
+            None => Kind::parse(name),
+        }
+    }
+
     pub fn resolve(&self, name: &str) -> Result<Backend> {
         self.resolve_with(name, &|name| std::env::var(name).ok())
     }
@@ -506,6 +516,26 @@ api_key = "local-key"
             backend.auth_header_with(&env_of(&[])).unwrap(),
             Some(("Authorization", "Bearer local-key".to_string()))
         );
+    }
+
+    #[test]
+    fn kind_answers_without_resolving_a_base_or_key() {
+        let text = r#"
+[providers.house]
+kind = "gemini"
+"#;
+        let providers = Providers::from_toml(text, &env_of(&[])).unwrap();
+        assert_eq!(providers.kind("house"), Some(Kind::Gemini));
+        assert_eq!(providers.kind("openai"), Some(Kind::OpenAi));
+        assert_eq!(providers.kind("nope"), None);
+
+        // The entry shadows the built-in name for policy too.
+        let shadowed = Providers::from_toml(
+            "[providers.openai]\nkind = \"openai-compatible\"\n",
+            &env_of(&[]),
+        )
+        .unwrap();
+        assert_eq!(shadowed.kind("openai"), Some(Kind::OpenAiCompatible));
     }
 
     #[test]

@@ -55,11 +55,7 @@ pub struct Show {
 impl Show {
     /// Whether `src` asks talkmaster to produce the cover instead of naming a file.
     pub fn artwork_generated(&self) -> Option<Artwork> {
-        match self.artwork.as_deref() {
-            Some("card") => Some(Artwork::Card),
-            Some("auto") => Some(Artwork::Auto),
-            _ => None,
-        }
+        self.artwork.as_deref().and_then(Artwork::parse)
     }
 }
 
@@ -71,7 +67,7 @@ pub enum Artwork {
 
 impl Artwork {
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
+        match value.trim() {
             "card" => Some(Artwork::Card),
             "auto" => Some(Artwork::Auto),
             _ => None,

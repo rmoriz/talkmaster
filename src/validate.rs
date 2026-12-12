@@ -5,8 +5,9 @@ use anyhow::{Context, Result, bail};
 use regex::RegexBuilder;
 
 use crate::model::*;
+use crate::tts::config::Providers;
 
-pub fn validate(episode: &Episode, root: &Path) -> Result<()> {
+pub fn validate(episode: &Episode, root: &Path, providers: &Providers) -> Result<()> {
     let mut ids: HashSet<String> = HashSet::new();
     for voice in &episode.voices {
         if !ids.insert(voice.id.clone()) {
@@ -31,7 +32,7 @@ pub fn validate(episode: &Episode, root: &Path) -> Result<()> {
     check_pronunciation(episode)?;
     check_outputs(episode, root)?;
     check_date(&episode.date)?;
-    check_show_paths(episode, root)?;
+    check_show_paths(episode, root, providers)?;
     Ok(())
 }
 
@@ -203,10 +204,18 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
                 .with_context(|| {
                     format!("Video ohne Bild (image oder artwork): {}", output.file)
                 })?;
-            if output.image.is_some() || Artwork::parse(image).is_none() {
-                asset(root, image)?;
+            match &output.image {
+                Some(explicit) => {
+                    check_output_image(explicit, &output.file)?;
+                    asset(root, explicit)?;
+                }
+                None if Artwork::parse(image).is_none() => {
+                    asset(root, image)?;
+                }
+                None => {}
             }
         } else if let Some(image) = &output.image {
+            check_output_image(image, &output.file)?;
             asset(root, image)?;
         }
         let _ = root;
@@ -243,7 +252,7 @@ fn collect_node_assets(node: &Node, out: &mut HashSet<String>) {
     }
 }
 
-fn check_show_paths(episode: &Episode, root: &Path) -> Result<()> {
+fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Result<()> {
     let show = &episode.show;
     if let Some(artwork) = &show.artwork {
         match Artwork::parse(artwork) {
@@ -257,6 +266,8 @@ fn check_show_paths(episode: &Episode, root: &Path) -> Result<()> {
                 if let Some(color) = &show.artwork_color {
                     check_color(color)?;
                 }
+                // A card is drawn locally, but it needs a readable system font.
+                crate::image::check_card()?;
             }
             Some(Artwork::Auto) => {
                 if show.artwork_color.is_some() {
@@ -267,7 +278,7 @@ fn check_show_paths(episode: &Episode, root: &Path) -> Result<()> {
                     bail!("artwork src=\"auto\" braucht ein prompt");
                 }
                 if let Some(provider) = &show.artwork_provider {
-                    crate::image::check_provider(provider.trim())?;
+                    crate::image::check_provider(providers, provider.trim())?;
                 }
             }
             None => {
@@ -283,6 +294,17 @@ fn check_show_paths(episode: &Episode, root: &Path) -> Result<()> {
                 asset(root, artwork)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A generated cover lives on the show, not on an output: `image="card"` would
+/// otherwise surface as a missing file called `card`.
+fn check_output_image(value: &str, output: &str) -> Result<()> {
+    if Artwork::parse(value).is_some() {
+        bail!(
+            "output image: generierte Cover stehen im show-artwork, nicht in image (card, auto): {output}"
+        );
     }
     Ok(())
 }
@@ -408,7 +430,7 @@ mod tests {
 
     #[test]
     fn accepts_a_video_output_that_falls_back_to_the_show_artwork() {
-        validate(&document(), &root()).unwrap();
+        validate(&document(), &root(), &Providers::default()).unwrap();
     }
 
     #[test]
@@ -417,18 +439,26 @@ mod tests {
             r#"<output file="out.mp4" container="mp4" codec="aac" video="1080x1920" chapters="false"/>"#,
             r#"<output file="out.wav" container="wav" codec="pcm" video="1080x1920"/>"#,
         );
-        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-            .unwrap_err()
-            .to_string();
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("video nur bei mp4"), "{error}");
     }
 
     #[test]
     fn rejects_a_video_output_without_any_image() {
         let broken = DOCUMENT.replace("<artwork src=\"cover.png\"/>", "");
-        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-            .unwrap_err()
-            .to_string();
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("Video ohne Bild"), "{error}");
     }
 
@@ -439,8 +469,12 @@ mod tests {
             r#"<artwork src="auto" prompt="zwei Mikrofone"/>"#,
         ] {
             let document = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
-            validate(&crate::parse::parse_episode(&document).unwrap(), &root())
-                .unwrap_or_else(|error| panic!("{artwork}: {error}"));
+            validate(
+                &crate::parse::parse_episode(&document).unwrap(),
+                &root(),
+                &Providers::default(),
+            )
+            .unwrap_or_else(|error| panic!("{artwork}: {error}"));
         }
     }
 
@@ -451,9 +485,13 @@ mod tests {
             r#"<artwork src="auto" prompt="   "/>"#,
         ] {
             let broken = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
-            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-                .unwrap_err()
-                .to_string();
+            let error = validate(
+                &crate::parse::parse_episode(&broken).unwrap(),
+                &root(),
+                &Providers::default(),
+            )
+            .unwrap_err()
+            .to_string();
             assert!(error.contains("braucht ein prompt"), "{artwork}: {error}");
         }
     }
@@ -465,9 +503,13 @@ mod tests {
                 "<artwork src=\"cover.png\"/>",
                 &format!("<artwork src=\"card\" {attribute}/>"),
             );
-            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-                .unwrap_err()
-                .to_string();
+            let error = validate(
+                &crate::parse::parse_episode(&broken).unwrap(),
+                &root(),
+                &Providers::default(),
+            )
+            .unwrap_err()
+            .to_string();
             assert!(error.contains("card"), "{attribute}: {error}");
         }
     }
@@ -478,9 +520,13 @@ mod tests {
             "<artwork src=\"cover.png\"/>",
             r##"<artwork src="auto" prompt="x" color="#111111"/>"##,
         );
-        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-            .unwrap_err()
-            .to_string();
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("color"), "{error}");
     }
 
@@ -491,16 +537,25 @@ mod tests {
                 "<artwork src=\"cover.png\"/>",
                 &format!("<artwork src=\"card\" color=\"{colour}\"/>"),
             );
-            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-                .unwrap_err()
-                .to_string();
+            let error = validate(
+                &crate::parse::parse_episode(&broken).unwrap(),
+                &root(),
+                &Providers::default(),
+            )
+            .unwrap_err()
+            .to_string();
             assert!(error.contains("#rrggbb"), "{colour}: {error}");
         }
         let good = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
             r##"<artwork src="card" color="#1D2A35"/>"##,
         );
-        validate(&crate::parse::parse_episode(&good).unwrap(), &root()).unwrap();
+        validate(
+            &crate::parse::parse_episode(&good).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -509,9 +564,13 @@ mod tests {
             "<artwork src=\"cover.png\"/>",
             "<artwork src=\"missing.png\"/>",
         );
-        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-            .unwrap_err()
-            .to_string();
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("Datei fehlt"), "{error}");
     }
 
@@ -521,10 +580,68 @@ mod tests {
             "<artwork src=\"cover.png\"/>",
             r#"<artwork src="auto" prompt="x" provider="openrouter"/>"#,
         );
-        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
-            .unwrap_err()
-            .to_string();
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("openrouter"), "{error}");
         assert!(error.contains("keine Bilder"), "{error}");
+    }
+
+    #[test]
+    fn an_alias_resolves_through_the_registry_and_unknown_names_are_rejected() {
+        let alias = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r#"<artwork src="auto" prompt="x" provider="haus"/>"#,
+        );
+        let providers =
+            Providers::from_toml("[providers.haus]\nkind = \"gemini\"\n", &|_| None).unwrap();
+        validate(
+            &crate::parse::parse_episode(&alias).unwrap(),
+            &root(),
+            &providers,
+        )
+        .unwrap();
+
+        let typo = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r#"<artwork src="auto" prompt="x" provider="openaii"/>"#,
+        );
+        let error = validate(
+            &crate::parse::parse_episode(&typo).unwrap(),
+            &root(),
+            &providers,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unbekannter Anbieter"), "{error}");
+        assert!(error.contains("openaii"), "{error}");
+    }
+
+    #[test]
+    fn a_generated_cover_belongs_on_the_show_not_on_an_output() {
+        for image in ["card", "auto"] {
+            let broken = DOCUMENT.replace(
+                "<artwork src=\"cover.png\"/>",
+                "<artwork src=\"auto\" prompt=\"x\"/>",
+            )
+            .replace(
+                r#"<output file="out.mp4" container="mp4" codec="aac" video="1080x1920" chapters="false"/>"#,
+                &format!(
+                    r#"<output file="out.mp4" container="mp4" codec="aac" video="1080x1920" image="{image}" chapters="false"/>"#
+                ),
+            );
+            let error = validate(
+                &crate::parse::parse_episode(&broken).unwrap(),
+                &root(),
+                &Providers::default(),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("show-artwork"), "{image}: {error}");
+        }
     }
 }

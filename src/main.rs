@@ -90,8 +90,9 @@ fn check(doc: &Path) -> Result<()> {
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let episode = parse::parse_episode(&text)?;
+    let providers = tts::config::Providers::load(&root, None)?;
     log::step("validate");
-    validate::validate(&episode, &root)?;
+    validate::validate(&episode, &root, &providers)?;
     let mut speeches = 0;
     count_speeches(&episode.timeline, &mut speeches);
     println!(
@@ -107,9 +108,10 @@ fn bill_of_materials(doc: &Path, json: bool, out: Option<PathBuf>) -> Result<()>
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let episode = parse::parse_episode(&text)?;
+    let providers = tts::config::Providers::load(&root, None)?;
     log::step("validate");
-    validate::validate(&episode, &root)?;
-    let entries = bom::build(&episode);
+    validate::validate(&episode, &root, &providers)?;
+    let entries = bom::build(&episode, &providers);
     log::detail(&format!("{} assets", entries.len()));
     let body = if json {
         bom::json(&entries)?
@@ -138,8 +140,9 @@ fn render(
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let mut episode = parse::parse_episode(&text)?;
+    let providers = tts::config::Providers::load(&root, config.as_deref())?;
     log::step("validate");
-    validate::validate(&episode, &root)?;
+    validate::validate(&episode, &root, &providers)?;
 
     let snapshot = episode.clone();
     let mut warnings: Vec<String> = Vec::new();
@@ -148,7 +151,7 @@ fn render(
         speech::prepare(&snapshot, speech_block, &root, &mut warnings)
     })?;
 
-    let mut config = tts::Config::load(&root, config.as_deref())?;
+    let mut config = tts::Config::with_providers(providers);
     config.provider = tts;
     config.force = force;
     if let Some(jobs) = jobs {

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 /// How a request kind words its own failures, so an image request does not
@@ -91,6 +91,50 @@ pub fn send(
     bail!("{} scheitert: {last}", wording.subject)
 }
 
+/// One request, no retry. Image generation is billed and not idempotent, so a
+/// second call would buy a second picture; the timeout is generous because a
+/// large model can think for minutes.
+pub fn send_once(
+    url: &str,
+    auth: Option<(&'static str, String)>,
+    headers: &[(&'static str, &'static str)],
+    body: &Value,
+    wording: Wording,
+) -> Result<Vec<u8>> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()?;
+    let mut request = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "talkmaster/0.1")
+        .json(body);
+    for (header, value) in headers {
+        request = request.header(*header, *value);
+    }
+    if let Some((header, value)) = auth {
+        request = request.header(header, value);
+    }
+    let response = request
+        .send()
+        .with_context(|| format!("{} scheitert: Transportfehler", wording.subject))?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .with_context(|| format!("{} scheitert: Antwort nicht lesbar", wording.subject))?;
+    if status.is_success() {
+        if bytes.is_empty() {
+            bail!("leere {}-Antwort", wording.empty);
+        }
+        return Ok(bytes.to_vec());
+    }
+    bail!(
+        "{} scheitert: {}",
+        wording.subject,
+        describe_error(status.as_u16(), &bytes)
+    )
+}
+
 /// Wait before the next attempt. The third attempt is the last one and is not
 /// followed by a pause.
 fn pause(attempt: usize) {
@@ -138,5 +182,13 @@ mod tests {
         assert!(!retryable(400));
         assert!(!retryable(404));
         assert!(!retryable(422));
+    }
+
+    #[test]
+    fn image_wording_does_not_mention_speech() {
+        assert_eq!(SPEECH.subject, "Sprachausgabe");
+        assert_eq!(SPEECH.empty, "Audio");
+        assert_eq!(IMAGE.subject, "Bildgenerierung");
+        assert_eq!(IMAGE.empty, "Bild");
     }
 }

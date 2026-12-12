@@ -81,7 +81,9 @@ src/tts/config.rs  provider registry, talkmaster.toml, ${VAR} expansion
 src/tts/request.rs shared POST with retries and provider error messages
 src/tts/openai.rs  OpenAI and OpenAI-compatible requests, WAV sniffing
 src/tts/gemini.rs  Gemini generateContent requests, base64 audio decoding
-src/image.rs      generated covers: the local card and AI images
+src/image.rs      generated covers: dispatch, cache, provider policy
+src/image/card.rs  local card: font, wrapping, rasterising, PPM -> PNG
+src/image/remote.rs OpenAI/Gemini image requests and response decoding
 src/timeline.rs   sequence/parallel resolution, anchors, chapters, ads
 src/mix.rs        ffmpeg filter graph: buses, gains, fades, ducking
 src/encode.rs     output encoding, chapter metadata, cue sidecar
@@ -240,32 +242,44 @@ A show can ask for its cover instead of naming a file. `src` selects how:
 
 A missing `<artwork>` still means no cover; nothing is generated because an
 attribute was left out. `credit`, `copyright`, and `source` keep their meaning
-and flow into the cues sidecar and `bom`.
+and flow into the cues sidecar and `bom`. `prompt`, `provider`, and `model`
+belong to `src="auto"`; `color` belongs to `src="card"`. Any of them on the
+wrong variant, or on a file-backed artwork, is a `check` error.
 
-`src="card"` draws a 1400×1400 card locally with `ffmpeg`: solid background,
-the show name, the programme length as `H:MM:SS` or `M:SS`, and the fixed hint
-`podml.org · talkmaster.org`. `color` is `#rrggbb` (default `#111111`) and is
-validated by `check`. A card needs no key and no network, but its ffmpeg build
-needs `drawtext` (libfreetype/fontconfig); without it the render fails with a
-German message.
+`src="card"` draws a 1400×1400 card locally: solid background, the show name
+wrapped and centred (up to four lines, then an ellipsis), the programme length
+as `H:MM:SS` or `M:SS`, and the fixed hint `podml.org · talkmaster.org`.
+`color` is `#rrggbb` (default `#111111`) and is validated by `check`. A card
+needs no key, no network, and no drawtext filter; the glyphs come from a system
+font found at `/System/Library/Fonts/Supplemental/Arial.ttf` (or Verdana,
+SFNS), DejaVuSans/LiberationSans on Linux, or `C:\Windows\Fonts\arial.ttf`.
+`TALKMASTER_CARD_FONT` overrides it with a single `.ttf` (no `.ttc`
+collections); when no readable font exists, `check` fails and names that
+variable. ffmpeg only encodes the finished frame to PNG.
 
 `src="auto"` sends a prompt to an image model. `prompt` is required; `provider`
 defaults to `openai` and `model` to `gpt-image-2.5-flare`, or to
-`gemini-nano-banana-3` for `gemini`. Supported kinds are `openai`,
-`openai-compatible`, and `gemini`; `silent` and `openrouter` cannot generate
-images and are a `check` error. Credentials come from the provider registry
-above, and keys stay lazy: `check` and a cached render need none. Covers are
-square: OpenAI is asked for `1024x1024`, Gemini for `aspect_ratio: "1:1"` and
-`image_size: "2K"`.
+`gemini-nano-banana-3` when the provider resolves to the Gemini kind.
+Supported kinds are `openai`, `openai-compatible`, and `gemini`; `silent` and
+`openrouter` cannot generate images, and `check` resolves names through
+`talkmaster.toml` (a valid alias or shadowed built-in) and rejects unknown
+providers. Credentials come from the provider registry above, and keys stay
+lazy: `check` and a cached render need none. Covers are square: OpenAI is asked
+for `1024x1024`, Gemini for `aspect_ratio: "1:1"` and `image_size: "2K"`. The
+OpenAI image endpoint omits `response_format` (the gpt-image models return
+`b64_json` anyway); `openai-compatible` sends `response_format: "b64_json"`.
+Image requests are not retried — a second call would be billed twice — and
+wait up to 300 seconds.
 
 Both variants are produced after mixing and before encoding, because the card
 needs the programme length. The result lands in the content-addressed cache at
 `.talkmaster/cache/images/<hash>.png` and the render points the show artwork at
 it, so artwork embedding and video still frames work unchanged. The hash covers
-everything that shapes the image: the variant; for a card the title, length,
-colour, and hint; for `auto` the kind, base URL, model, and prompt. `--force`
-regenerates the cover. A failed card or image request aborts `render`; there is
-no fallback to a missing file.
+a format version plus everything that shapes the image: the variant; for a card
+the title, length, colour, and hint; for `auto` the kind, base URL, model, and
+prompt. `--force` regenerates the cover. A failed card or image request aborts
+`render`; there is no fallback to a missing file. A generated cover lives on
+the show: `image="card"` or `image="auto"` on an `<output>` is a check error.
 
 The PODML standard and XSD do not know these attributes yet. talkmaster accepts
 them; the matching change belongs to the `podml` repository and is still

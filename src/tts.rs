@@ -27,8 +27,17 @@ pub struct Config {
 
 impl Config {
     pub fn load(root: &Path, config_path: Option<&Path>) -> Result<Self> {
-        Ok(Self {
-            providers: config::Providers::load(root, config_path)?,
+        Ok(Self::with_providers(config::Providers::load(
+            root,
+            config_path,
+        )?))
+    }
+
+    /// Reuse providers that were already loaded for `check` decisions, so a
+    /// render reads `talkmaster.toml` once.
+    pub fn with_providers(providers: config::Providers) -> Self {
+        Self {
+            providers,
             provider: None,
             force: false,
             jobs: std::env::var("TALKMASTER_JOBS")
@@ -36,7 +45,7 @@ impl Config {
                 .and_then(|jobs| jobs.parse().ok())
                 .unwrap_or(4),
             voice_guard: true,
-        })
+        }
     }
 }
 

@@ -28,14 +28,26 @@ There are two variants:
   `silent` and `openrouter` cannot generate images and are a `check` error.
   Anthropic has no image API.
 - **Card: square 1400×1400**, solid background `#111111` unless
-  `color="#rrggbb"` is given, centred show title, the programme length as
-  `H:MM:SS` or `M:SS`, and the fixed hint `podml.org · talkmaster.org`.
+  `color="#rrggbb"` is given, centred show title wrapped to at most four lines
+  at a readable size, the programme length as `H:MM:SS` or `M:SS`, and the
+  fixed hint `podml.org · talkmaster.org`. The card is drawn in Rust with
+  `fontdue` from a system font (`TALKMASTER_CARD_FONT` overrides); ffmpeg only
+  encodes the finished frame to PNG, so no drawtext/fontconfig build is needed.
+  `check` fails early when no readable font exists.
 - **AI image: square.** OpenAI is asked for `1024x1024`; Gemini for
   `aspect_ratio: "1:1"`, `image_size: "2K"`.
 - **One generated cover per episode**, cached content-addressed at
-  `.talkmaster/cache/images/<hash>.png`. The hash covers the variant and
-  everything that shapes the image (kind, base URL, model, prompt; title,
-  duration, colour, hint for the card). `--force` regenerates.
+  `.talkmaster/cache/images/<hash>.png`. The hash starts with a format version
+  and covers the variant and everything that shapes the image (kind, base URL,
+  model, prompt; title, duration, colour, hint for the card). `--force`
+  regenerates.
+- **Provider names resolve through the registry.** `check` and `bom` use the
+  kind of a `[providers.<name>]` entry when one exists and the built-in kind
+  otherwise; an unknown provider name is a `check` error, not a render
+  surprise. `src` is trimmed for the reserved values `card` and `auto`.
+- **Image requests are single-shot.** Generation is billed and not idempotent,
+  so they are not retried and time out after 300 seconds. Speech keeps its
+  retries and 120-second timeout.
 - **Both variants are produced after mixing**, because the card needs the
   programme length. The AI variant is generated there too, so there is one
   integration point.
@@ -65,28 +77,35 @@ Only one of the two forms appears, of course. `credit`, `copyright`, and
 
 ## Card rendering
 
-The card is produced locally with `ffmpeg`:
+The card is rasterised in Rust and only encoded by ffmpeg:
 
 ```
-ffmpeg -f lavfi -i color=c=<color>:s=1400x1400:d=1 \
-  -vf "drawtext=text='<title>':...,drawtext=text='<duration>':...,drawtext=text='podml.org · talkmaster.org':..." \
-  -frames:v 1 <cache>.png
+card 1400×1400 RGB
+  -> fontdue: title (wrapped), duration, hint, alpha-blended onto the colour
+  -> P6 PPM at <hash>.<pid>.tmp.ppm
+  -> ffmpeg -y -i <tmp.ppm> <hash>.<pid>.tmp.png
+  -> rename to <hash>.png
 ```
 
-- Title: `show/@name`, centred, wrapped or scaled down for long names.
+- Title: `show/@name`, centred, laid out at 88 px and wrapped to a maximum
+  line width of `1400 × 0.86`. Only when one word would not fit is the size
+  shrunk, with a floor of 48 px; a word that still overflows is truncated with
+  `…`, and at most four lines are kept, the last one ellipsised. The title
+  block, the duration line, and the hint are spaced so they cannot overlap.
 - Duration: the programme length from the mixed file, `H:MM:SS` above an hour,
   otherwise `M:SS`.
-- Hint: the fixed line `podml.org · talkmaster.org`.
+- Hint: the fixed line `podml.org · talkmaster.org`, grey and at the bottom.
 - `color` is `#rrggbb` (default `#111111`), validated at `check` time.
-- drawtext escaping is the implementer's problem; every `'`, `:`, `\`, and `%`
-  in the title must survive. `font=Sans` and the system fontconfig are assumed,
-  which the existing ffmpeg requirement already implies.
-- If ffmpeg fails, `render` fails with a German error; no empty image is left
-  behind.
+- Font: `TALKMASTER_CARD_FONT` (a single `.ttf`, no `.ttc` collections), then
+  Arial/Verdana/SFNS on macOS, DejaVuSans/LiberationSans on Linux, and
+  `C:\Windows\Fonts\arial.ttf` on Windows. If none is readable, `check` fails
+  with a German error naming the variable; `render` fails the same way.
+- ffmpeg is only the PNG encoder. Its failure or a missing binary is a German
+  error, and neither the PPM nor a half-written PNG is left behind.
 
 ## API shapes
 
-OpenAI and `openai-compatible`:
+OpenAI:
 
 ```
 POST {base}/images/generations
@@ -94,10 +113,13 @@ POST {base}/images/generations
   "model": "<model>",
   "prompt": "<prompt>",
   "n": 1,
-  "size": "1024x1024",
-  "response_format": "b64_json"
+  "size": "1024x1024"
 }
 ```
+
+`openai-compatible` sends the same body plus `response_format: "b64_json"`.
+The real gpt-image models reject `response_format` and return `b64_json`
+anyway.
 
 Read `data[0].b64_json`, base64-decode it. Authentication is the existing
 `Authorization: Bearer`.
@@ -130,10 +152,11 @@ ffmpeg sniffs by content.
   duration; generating both variants at the same point keeps one integration
   site.
 - A generation failure aborts `render`: for `auto` it names the provider, model,
-  and HTTP error; for `card` it names ffmpeg. No silent fallback to a missing
-  file.
-- `bom` reports the generated cover: for `auto` with its prompt and model, for
-  `card` as a local card. It invents no human credit.
+  and HTTP error; for `card` it names the font or ffmpeg. No silent fallback to
+  a missing file.
+- `bom` reports the generated cover: for `auto` with its prompt and the model
+  its provider kind would use, for `card` as a local card. It invents no human
+  credit.
 - `--force` regenerates the cover even when the cache file exists.
 
 ## What is not included

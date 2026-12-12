@@ -19,7 +19,8 @@ pipeline runs end to end, but a few semantics are still stubs — see
 - Rust (edition 2024)
 - `ffmpeg` and `ffprobe` in `PATH`
 - An API key for the speech provider you name: `OPENAI_API_KEY`,
-  `GEMINI_API_KEY` or `GOOGLE_API_KEY`, or `OPENROUTER_API_KEY`. Also one for an
+  `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY`, or
+  `OPENROUTER_API_KEY`. Also one for an
   `src="auto"` cover when the speech path does not already use that provider.
   Not needed for `--tts silent`, `src="card"`, `check`, an
   `openai-compatible` server that takes no key, or the macOS-only `apple`
@@ -135,6 +136,7 @@ pitch to compare. The Apple backend is never judged either.
 | --- | --- | --- | --- | --- | --- |
 | `openai` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` (not sent for `tts-1`/`tts-1-hd`) | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
 | `gemini` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `parts[].speech_metadata.style` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `GEMINI_BASE_URL` |
+| `elevenlabs` | `POST {base}/text-to-speech/{voice_id}?output_format=pcm_24000` | `xi-api-key` | – | `https://api.elevenlabs.io/v1` | `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL` |
 | `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
 | `openai-compatible` | `POST {base}/audio/speech` | `Authorization: Bearer` when a key is set | `instructions` | none, required | `TALKMASTER_TTS_ENDPOINT`, `TALKMASTER_TTS_API_KEY` |
 | `apple` | local `say` | – | – | – | – |
@@ -149,6 +151,18 @@ and `speed` and `pitch` are applied by the mix as for every other backend.
 
 ```xml
 <voice id="host" provider="apple" model="-" name="Anna (Premium)" lang="de-DE"/>
+```
+
+`provider="elevenlabs"` uses the voice **ID** from the ElevenLabs dashboard as
+`name`, and `model` is passed as `model_id` (for example `eleven_v4`). The
+response is requested as `pcm_24000` — 24 kHz mono, the pipeline's own format —
+which the provider limits to 10,000 characters per unit. `style` and `lang` are
+ignored for this kind, and `speed` and `pitch` are applied by the mix. Regional
+hosts such as `api.eu.residency.elevenlabs.io` are selected with
+`ELEVENLABS_BASE_URL` or a `[providers.<name>]` entry.
+
+```xml
+<voice id="host" provider="elevenlabs" model="eleven_v4" name="JBFqnCBsd6RMkjVDRZzb"/>
 ```
 
 `TALKMASTER_TTS_API_KEY` is also the fallback key for every keyed kind.

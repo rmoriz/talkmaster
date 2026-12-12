@@ -21,8 +21,9 @@ pipeline runs end to end, but a few semantics are still stubs — see
 - An API key for the speech provider you name: `OPENAI_API_KEY`,
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`, or `OPENROUTER_API_KEY`. Also one for an
   `src="auto"` cover when the speech path does not already use that provider.
-  Not needed for `--tts silent`, `src="card"`, `check`, or an
-  `openai-compatible` server that takes no key.
+  Not needed for `--tts silent`, `src="card"`, `check`, an
+  `openai-compatible` server that takes no key, or the macOS-only `apple`
+  provider.
 
 ## Usage
 
@@ -124,7 +125,7 @@ bad take does not survive a re-render. A reference only exists after three
 accepted units of that speaker, which leaves the first ones unjudged. Units that
 stay off after the retries produce a warning instead of an error. `--no-voice-guard`
 keeps every take; it is also the switch for `--tts silent`, where there is no
-pitch to compare.
+pitch to compare. The Apple backend is never judged either.
 
 ### Providers
 
@@ -136,7 +137,19 @@ pitch to compare.
 | `gemini` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `parts[].speech_metadata.style` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `GEMINI_BASE_URL` |
 | `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
 | `openai-compatible` | `POST {base}/audio/speech` | `Authorization: Bearer` when a key is set | `instructions` | none, required | `TALKMASTER_TTS_ENDPOINT`, `TALKMASTER_TTS_API_KEY` |
+| `apple` | local `say` | – | – | – | – |
 | `silent` | – | – | – | – | – |
+
+`provider="apple"` speaks through macOS `say` with a voice installed on the
+machine. `name` must match `say -v '?'` exactly, including suffixes such as
+`(Premium)` and `(Enhanced)`, because `say` silently falls back to the system
+default for an unknown name; `talkmaster` checks every name before it
+synthesizes anything. `model`, `style`, and `lang` are ignored for this kind,
+and `speed` and `pitch` are applied by the mix as for every other backend.
+
+```xml
+<voice id="host" provider="apple" model="-" name="Anna (Premium)" lang="de-DE"/>
+```
 
 `TALKMASTER_TTS_API_KEY` is also the fallback key for every keyed kind.
 `TALKMASTER_TTS_ENDPOINT` is the fallback base URL for the OpenAI-shaped kinds

@@ -58,7 +58,7 @@ enum Command {
         /// Re-synthesize and re-mix even when caches exist.
         #[arg(long)]
         force: bool,
-        /// Override the voice provider for every voice: openai, gemini, openrouter, openai-compatible, silent, or a provider from talkmaster.toml.
+        /// Override the voice provider for every voice: openai, gemini, openrouter, openai-compatible, apple, silent, or a provider from talkmaster.toml.
         #[arg(long)]
         tts: Option<String>,
         /// Provider definitions (default: <document dir>/talkmaster.toml).

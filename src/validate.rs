@@ -518,7 +518,7 @@ mod tests {
     fn auto_rejects_a_card_colour() {
         let broken = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r##"<artwork src="auto" prompt="x" color="#111111"/>"##,
+            r##"<artwork src="auto" prompt="x" color="#80C460"/>"##,
         );
         let error = validate(
             &crate::parse::parse_episode(&broken).unwrap(),

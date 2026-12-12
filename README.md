@@ -253,8 +253,11 @@ wrong variant, or on a file-backed artwork, is a `check` error.
 
 `src="card"` draws a 1400×1400 card locally: solid background, the show name
 wrapped and centred (up to four lines, then an ellipsis), the programme length
-as `H:MM:SS` or `M:SS`, and the fixed hint `podml.org · talkmaster.org`.
-`color` is `#rrggbb` (default `#111111`) and is validated by `check`. A card
+as `H:MM:SS` or `M:SS`, and the footer
+`Generated using PODML.org by Talkmaster.org [GPLv3]`, scaled to fill the width
+between the 60 px margins and anchored above the bottom margin. `color` is
+`#rrggbb` (default `#80C460`) and is validated by `check`; the text switches to
+near-black on light backgrounds. A card
 needs no key, no network, and no drawtext filter; the glyphs come from a system
 font found at `/System/Library/Fonts/Supplemental/Arial.ttf` (or Verdana,
 SFNS), DejaVuSans/LiberationSans on Linux, or `C:\Windows\Fonts\arial.ttf`.
@@ -281,7 +284,7 @@ needs the programme length. The result lands in the content-addressed cache at
 `.talkmaster/cache/images/<hash>.png` and the render points the show artwork at
 it, so artwork embedding and video still frames work unchanged. The hash covers
 a format version plus everything that shapes the image: the variant; for a card
-the title, length, colour, hint, and the resolved font (path and a hash of its
+the title, length, colour, footer, and the resolved font (path and a hash of its
 bytes); for `auto` the kind, base URL, model, and prompt. `--force` regenerates
 the cover. A failed card or image request aborts
 `render`; there is no fallback to a missing file. A generated cover lives on

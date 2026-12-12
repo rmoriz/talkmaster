@@ -10,7 +10,7 @@ The instruction lives in PODML on `<artwork>`, so a document stays self-describi
 There are two variants:
 
 - `src="card"` — a local cover card: one solid colour, the show title, the
-  programme length, and a hint to podml.org / talkmaster.org. No network, no key.
+  programme length, and the Generated-using footer. No network, no key.
 - `src="auto"` — an AI image model generates the cover from a prompt.
 
 ## Decisions
@@ -27,10 +27,11 @@ There are two variants:
 - **Supported kinds for `auto`:** `openai`, `openai-compatible`, `gemini`.
   `silent` and `openrouter` cannot generate images and are a `check` error.
   Anthropic has no image API.
-- **Card: square 1400×1400**, solid background `#111111` unless
+- **Card: square 1400×1400**, solid background `#80C460` unless
   `color="#rrggbb"` is given, centred show title wrapped to at most four lines
   at a readable size, the programme length as `H:MM:SS` or `M:SS`, and the
-  fixed hint `podml.org · talkmaster.org`. The card is drawn in Rust with
+  footer `Generated using PODML.org by Talkmaster.org [GPLv3]`, scaled up to
+  fill the width between 60 px margins. The card is drawn in Rust with
   `fontdue` from a system font (`TALKMASTER_CARD_FONT` overrides); ffmpeg only
   encodes the finished frame to PNG, so no drawtext/fontconfig build is needed.
   `check` fails early when no readable font exists.
@@ -39,7 +40,7 @@ There are two variants:
 - **One generated cover per episode**, cached content-addressed at
   `.talkmaster/cache/images/<hash>.png`. The hash starts with a format version
   and covers the variant and everything that shapes the image (kind, base URL,
-  model, prompt; title, duration, colour, hint, and the resolved font — its
+  model, prompt; title, duration, colour, footer, and the resolved font — its
   path plus a SHA-256 of its bytes — for the card). `--force` regenerates.
 - **Provider names resolve through the registry.** `check`, `bom`, and `render`
   accept `--config <path>`; without it `TALKMASTER_CONFIG` or
@@ -83,7 +84,7 @@ The card is rasterised in Rust and only encoded by ffmpeg:
 
 ```
 card 1400×1400 RGB
-  -> fontdue: title (wrapped), duration, hint, alpha-blended onto the colour
+  -> fontdue: title (wrapped), duration, footer, alpha-blended onto the colour
   -> P6 PPM at <hash>.<pid>.tmp.ppm
   -> ffmpeg -y -i <tmp.ppm> <hash>.<pid>.tmp.png
   -> rename to <hash>.png
@@ -93,11 +94,18 @@ card 1400×1400 RGB
   line width of `1400 × 0.86`. Only when one word would not fit is the size
   shrunk, with a floor of 48 px; a word that still overflows is truncated with
   `…`, and at most four lines are kept, the last one ellipsised. The title
-  block, the duration line, and the hint are spaced so they cannot overlap.
+  block, the duration line, and the footer are spaced so they cannot overlap.
 - Duration: the programme length from the mixed file, `H:MM:SS` above an hour,
   otherwise `M:SS`.
-- Hint: the fixed line `podml.org · talkmaster.org`, grey and at the bottom.
-- `color` is `#rrggbb` (default `#111111`), validated at `check` time.
+- Footer: exactly `Generated using PODML.org by Talkmaster.org [GPLv3]`,
+  centred at the bottom. Its size is the largest that keeps the rendered line
+  inside `1400 - 2×60 px`, capped at 72 px and floored at 28 px, so it fills
+  the card's width. The bottom margin is 60 px. The title block is centred in
+  the space above the duration, the duration follows it, and the footer sits
+  at the bottom edge.
+- `color` is `#rrggbb` (default `#80C460`), validated at `check` time. Text is
+  white on dark backgrounds and near-black on light ones, so the default green
+  stays legible.
 - Font: `TALKMASTER_CARD_FONT` (a single `.ttf`, no `.ttc` collections), then
   Arial/Verdana/SFNS on macOS, DejaVuSans/LiberationSans on Linux, and
   `C:\Windows\Fonts\arial.ttf` on Windows. If none is readable, `check` fails

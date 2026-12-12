@@ -1,5 +1,5 @@
 //! The local cover card: a solid square, the show name, the programme length,
-//! and a fixed hint. Drawn with fontdue, encoded to PNG with ffmpeg.
+//! and a generated-with footer. Drawn with fontdue, encoded to PNG with ffmpeg.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,10 +14,10 @@ use crate::model::{Artwork, Show};
 use super::{format_duration, key, relative};
 
 pub const CARD_SIZE: u32 = 1400;
-pub const CARD_COLOR: &str = "#111111";
-pub const CARD_HINT: &str = "podml.org · talkmaster.org";
+pub const CARD_COLOR: &str = "#80C460";
+pub const CARD_FOOTER: &str = "Generated using PODML.org by Talkmaster.org [GPLv3]";
 /// Bumped when the layout changes, so a stale cached card is not reused.
-pub(super) const KEY_VERSION: &str = "1";
+pub(super) const KEY_VERSION: &str = "2";
 
 const TITLE_SIZE: f32 = 88.0;
 const TITLE_MIN_SIZE: f32 = 48.0;
@@ -25,9 +25,14 @@ const TITLE_MAX_LINES: usize = 4;
 const LINE_HEIGHT: f32 = 1.2;
 const MAX_LINE_WIDTH: f32 = CARD_SIZE as f32 * 0.86;
 const DURATION_SIZE: f32 = 56.0;
-const HINT_SIZE: f32 = 34.0;
+const FOOTER_SIZE_MAX: f32 = 72.0;
+const FOOTER_SIZE_MIN: f32 = 28.0;
+const FOOTER_MARGIN: f32 = 60.0;
+const FOOTER_MAX_WIDTH: f32 = CARD_SIZE as f32 - 2.0 * FOOTER_MARGIN;
 const WHITE: [u8; 3] = [255, 255, 255];
 const GREY: [u8; 3] = [0xBB, 0xBB, 0xBB];
+const DARK: [u8; 3] = [0x11, 0x11, 0x11];
+const DARK_GREY: [u8; 3] = [0x33, 0x33, 0x33];
 
 /// Serialises tests that either render a card or replace `ffmpeg` on `PATH`.
 #[cfg(test)]
@@ -100,7 +105,7 @@ pub(super) fn cache_key(show: &Show, length: &str, font: &FontIdentity) -> Strin
         &show.name,
         length,
         color_of(show),
-        CARD_HINT,
+        CARD_FOOTER,
         &font.path.to_string_lossy(),
         &font.digest,
     ])
@@ -196,7 +201,8 @@ pub(super) struct Layout {
     pub line_height: f32,
     pub duration: String,
     pub duration_top: f32,
-    pub hint_top: f32,
+    pub footer_size: f32,
+    pub footer_top: f32,
 }
 
 impl Layout {
@@ -207,15 +213,21 @@ impl Layout {
     pub(super) fn duration_bottom(&self) -> f32 {
         self.duration_top + DURATION_SIZE * LINE_HEIGHT
     }
+
+    pub(super) fn footer_bottom(&self) -> f32 {
+        self.footer_top + self.footer_size * LINE_HEIGHT
+    }
 }
 
 pub(super) fn layout(font: &Font, title: &str, duration: &str) -> Layout {
     let (title_size, title_lines) = fit_title(font, title);
     let line_height = title_size * LINE_HEIGHT;
     let block = line_height * title_lines.len().max(1) as f32;
-    // The title sits above the optical centre; the duration follows it and the
-    // hint stays at the bottom edge.
-    let title_top = ((CARD_SIZE as f32 - block) / 2.0 - 90.0).max(140.0);
+    let footer_size = fit_footer(font);
+    let footer_top = CARD_SIZE as f32 - FOOTER_MARGIN - footer_size * LINE_HEIGHT;
+    // The title block is centred above the duration; the duration follows it,
+    // and the footer keeps its margin at the bottom edge.
+    let title_top = ((CARD_SIZE as f32 - block) / 2.0 - 120.0).max(140.0);
     Layout {
         title_size,
         title_lines,
@@ -223,8 +235,21 @@ pub(super) fn layout(font: &Font, title: &str, duration: &str) -> Layout {
         line_height,
         duration: duration.to_string(),
         duration_top: title_top + block + 56.0,
-        hint_top: CARD_SIZE as f32 - 118.0 - HINT_SIZE * LINE_HEIGHT,
+        footer_size,
+        footer_top,
     }
+}
+
+/// The largest size at which the fixed footer stays inside the card margins,
+/// never above the legibility floor.
+pub(super) fn fit_footer(font: &Font) -> f32 {
+    let widest = text_width(font, CARD_FOOTER, FOOTER_SIZE_MAX);
+    if widest <= 0.0 {
+        return FOOTER_SIZE_MAX;
+    }
+    (FOOTER_SIZE_MAX * FOOTER_MAX_WIDTH / widest)
+        .floor()
+        .clamp(FOOTER_SIZE_MIN, FOOTER_SIZE_MAX)
 }
 
 /// Wrap the title at the readable size, shrink only when one word would not
@@ -389,6 +414,7 @@ fn render(
     color: &str,
 ) -> Result<()> {
     let background = parse_color(color)?;
+    let (title_color, footer_color) = text_colors(background);
     let layout = layout(font, title, duration);
     let size = CARD_SIZE as usize;
     let mut canvas = Canvas::filled(size, size, background);
@@ -396,7 +422,14 @@ fn render(
     let title_ascent = ascent(font, layout.title_size);
     for (index, line) in layout.title_lines.iter().enumerate() {
         let baseline = layout.title_top + title_ascent + index as f32 * layout.line_height;
-        draw_text(&mut canvas, font, line, layout.title_size, baseline, WHITE);
+        draw_text(
+            &mut canvas,
+            font,
+            line,
+            layout.title_size,
+            baseline,
+            title_color,
+        );
     }
     draw_text(
         &mut canvas,
@@ -404,18 +437,30 @@ fn render(
         &layout.duration,
         DURATION_SIZE,
         layout.duration_top + ascent(font, DURATION_SIZE),
-        WHITE,
+        title_color,
     );
     draw_text(
         &mut canvas,
         font,
-        CARD_HINT,
-        HINT_SIZE,
-        layout.hint_top + ascent(font, HINT_SIZE),
-        GREY,
+        CARD_FOOTER,
+        layout.footer_size,
+        layout.footer_top + ascent(font, layout.footer_size),
+        footer_color,
     );
 
     convert(root, path, &canvas)
+}
+
+/// White text on a dark card, near-black on the light green default.
+fn text_colors(background: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+    let luma =
+        (2126 * background[0] as u32 + 7152 * background[1] as u32 + 722 * background[2] as u32)
+            / 10_000;
+    if luma > 150 {
+        (DARK, DARK_GREY)
+    } else {
+        (WHITE, GREY)
+    }
 }
 
 /// Write a PPM and let ffmpeg encode the PNG. ffmpeg only does the container
@@ -540,10 +585,49 @@ mod tests {
                 layout.duration_top
             );
             assert!(
-                layout.duration_bottom() + 20.0 <= layout.hint_top,
+                layout.duration_bottom() + 20.0 <= layout.footer_top,
                 "{title}: Dauer endet bei {}, Hinweis beginnt bei {}",
                 layout.duration_bottom(),
-                layout.hint_top
+                layout.footer_top
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_card_is_green_with_the_gpl_footer() {
+        assert_eq!(CARD_COLOR, "#80C460");
+        assert_eq!(
+            CARD_FOOTER,
+            "Generated using PODML.org by Talkmaster.org [GPLv3]"
+        );
+        let background = parse_color(CARD_COLOR).unwrap();
+        assert_eq!(text_colors(background), (DARK, DARK_GREY));
+        assert_eq!(text_colors([0x11, 0x11, 0x11]), (WHITE, GREY));
+    }
+
+    #[test]
+    fn the_footer_fills_the_width_and_keeps_its_margin() {
+        let font = test_font();
+        for title in [
+            "Kurz",
+            "Ein Titel über zwei Mikrofone und einen warmen Tisch",
+        ] {
+            let layout = layout(&font, title, "12:34");
+            let width = text_width(&font, CARD_FOOTER, layout.footer_size);
+            assert!(
+                width <= FOOTER_MAX_WIDTH,
+                "{title}: Fußzeile ist {width} breit, erlaubt sind {FOOTER_MAX_WIDTH}"
+            );
+            assert!(
+                width >= FOOTER_MAX_WIDTH * 0.9,
+                "{title}: Fußzeile füllt nur {width} von {FOOTER_MAX_WIDTH}"
+            );
+            assert!(layout.footer_size >= FOOTER_SIZE_MIN);
+            assert!(layout.footer_top > layout.duration_bottom(), "{title}");
+            assert!(
+                layout.footer_bottom() <= CARD_SIZE as f32 - FOOTER_MARGIN + 0.01,
+                "{title}: Fußzeile endet bei {}",
+                layout.footer_bottom()
             );
         }
     }
@@ -585,7 +669,7 @@ mod tests {
                 "Titel",
                 "1:00",
                 CARD_COLOR,
-                CARD_HINT,
+                CARD_FOOTER,
                 "/System/Library/Fonts/Supplemental/Arial.ttf",
                 "aa"
             ])

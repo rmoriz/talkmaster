@@ -45,7 +45,7 @@ pub struct Show {
     pub artwork_provider: Option<String>,
     /// Model override for `src="auto"`; the default depends on the provider.
     pub artwork_model: Option<String>,
-    /// Card background as `#rrggbb`; default `#111111`.
+    /// Card background as `#rrggbb`; default `#80C460`.
     pub artwork_color: Option<String>,
     pub author: Option<String>,
     pub category: Option<String>,

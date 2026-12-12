@@ -49,9 +49,12 @@ enum Command {
         /// Re-synthesize and re-mix even when caches exist.
         #[arg(long)]
         force: bool,
-        /// Override the voice provider: openrouter or silent.
+        /// Override the voice provider for every voice: openai, gemini, openrouter, openai-compatible, silent, or a provider from talkmaster.toml.
         #[arg(long)]
         tts: Option<String>,
+        /// Provider definitions (default: <document dir>/talkmaster.toml).
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Base directory for output files (default: the document directory).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -74,10 +77,11 @@ fn main() -> Result<()> {
             doc,
             force,
             tts,
+            config,
             out,
             jobs,
             no_voice_guard,
-        } => render(&doc, force, tts, out, jobs, no_voice_guard),
+        } => render(&doc, force, tts, config, out, jobs, no_voice_guard),
     }
 }
 
@@ -125,6 +129,7 @@ fn render(
     doc: &Path,
     force: bool,
     tts: Option<String>,
+    config: Option<PathBuf>,
     out: Option<PathBuf>,
     jobs: Option<usize>,
     no_voice_guard: bool,
@@ -142,7 +147,7 @@ fn render(
         speech::prepare(&snapshot, speech_block, &root, &mut warnings)
     })?;
 
-    let mut config = tts::Config::load(&root, None)?;
+    let mut config = tts::Config::load(&root, config.as_deref())?;
     config.provider = tts;
     config.force = force;
     if let Some(jobs) = jobs {

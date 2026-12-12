@@ -18,8 +18,9 @@ pipeline runs end to end, but a few semantics are still stubs — see
 
 - Rust (edition 2024)
 - `ffmpeg` and `ffprobe` in `PATH`
-- An `OPENROUTER_API_KEY` for speech synthesis, unless you render with
-  `--tts silent`
+- An API key for the speech provider you name: `OPENAI_API_KEY`,
+  `GEMINI_API_KEY` or `GOOGLE_API_KEY`, or `OPENROUTER_API_KEY`. Not needed for
+  `--tts silent`, or for `openai-compatible` when its server takes no key.
 
 ## Usage
 
@@ -36,6 +37,9 @@ talkmaster render episode.xml
 
 # Render with silence instead of speech (for layout tests).
 talkmaster render episode.xml --tts silent
+
+# Use named provider definitions from a specific file.
+talkmaster render episode.xml --config studio.toml
 
 # Ignore caches and redo everything.
 talkmaster render episode.xml --force
@@ -70,7 +74,11 @@ names the offending element or file.
 src/parse.rs      XML -> model, strict about unknown elements and attributes
 src/validate.rs   semantic rules: paths, ids, anchors, priming, outputs
 src/speech.rs     pronunciation, synthesis units, priming splits
-src/tts.rs        provider backends and the WAV cache
+src/tts.rs        jobs, cache, voice guard, and the OpenRouter backend
+src/tts/config.rs  provider registry, talkmaster.toml, ${VAR} expansion
+src/tts/request.rs shared POST with retries and provider error messages
+src/tts/openai.rs  OpenAI and OpenAI-compatible requests, WAV sniffing
+src/tts/gemini.rs  Gemini generateContent requests, base64 audio decoding
 src/timeline.rs   sequence/parallel resolution, anchors, chapters, ads
 src/mix.rs        ffmpeg filter graph: buses, gains, fades, ducking
 src/encode.rs     output encoding, chapter metadata, cue sidecar
@@ -113,10 +121,65 @@ pitch to compare.
 
 `provider` on a `<voice>` selects a backend:
 
-| Provider | Behaviour |
-| --- | --- |
-| `openrouter` | `POST /api/v1/audio/speech`, `response_format: pcm`, 24 kHz mono |
-| `silent` | local silence, for tests and layout work |
+| Kind | Request | Auth | Style field | Default base URL | Environment |
+| --- | --- | --- | --- | --- | --- |
+| `openai` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
+| `gemini` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `parts[].speech_metadata.style` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `GEMINI_BASE_URL` |
+| `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
+| `openai-compatible` | `POST {base}/audio/speech` | `Authorization: Bearer` when a key is set | `instructions` | none, required | `TALKMASTER_TTS_ENDPOINT`, `TALKMASTER_TTS_API_KEY` |
+| `silent` | – | – | – | – | – |
+
+`TALKMASTER_TTS_API_KEY` is also the fallback key for every keyed kind, and
+`TALKMASTER_TTS_ENDPOINT` the fallback base URL for the OpenAI-shaped kinds. A
+request is retried only for 429 and 5xx, with growing pauses; every other
+failure is reported at once, with the provider's own message when it has one.
+
+Easy mode: `provider="openai"` needs only `OPENAI_API_KEY` and sends to
+`https://api.openai.com/v1`. Gemini needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
+and uses its API root. OpenRouter works as before. `openai-compatible` reads
+`TALKMASTER_TTS_ENDPOINT` and, if the server wants one, `TALKMASTER_TTS_API_KEY`;
+without a key no `Authorization` header is sent.
+
+Enhanced mode: a `talkmaster.toml` next to the document, or named with
+`--config`. Entries are per provider, never per voice: two voices share a source
+by naming the same provider.
+
+```toml
+[providers.local]
+kind = "openai-compatible"
+base_url = "http://localhost:8000/v1"
+api_key_env = "LOCAL_TTS_KEY"
+
+[providers.studio]
+kind = "openai"
+base_url = "https://api.openai.com/v1"
+api_key = "${OPENAI_API_KEY}"
+```
+
+`${VAR}` is expanded in every string value, and an unset variable is an error
+that names it. Unknown keys and unknown kinds are errors too, so a typo cannot
+silently fall back to a default. An entry may shadow a built-in name; the file
+wins.
+
+Resolution is field by field: the config entry, then the environment for that
+kind, then `TALKMASTER_TTS_ENDPOINT` / `TALKMASTER_TTS_API_KEY`, then the
+built-in default base URL. A base URL ending in `/audio/speech` is accepted and
+reduced to its base, so an old `TALKMASTER_TTS_ENDPOINT` value keeps working. A
+full URL for any other route is treated as a base and will not reach the route
+you meant.
+
+`--tts` overrides the provider for every voice; the name is a built-in kind or a
+provider entry. `--config` picks the file; without it `TALKMASTER_CONFIG` is
+consulted, and the fallback is `<document dir>/talkmaster.toml`. A missing
+default file is not an error. Unknown providers are an error, not a fallback.
+
+There is no Anthropic backend: the Claude API returns text and has no speech
+endpoint.
+
+OpenAI deprecates `tts-1`, `tts-1-hd`, and `gpt-4o-mini-tts` on 2027-01-06 and
+points at the Realtime API, which is a different workflow. The `openai` backend
+targets the speech route as it exists today. Compatible servers do not follow
+OpenAI's model schedule and are unaffected.
 
 `openrouter` sends `voice/@name` as the `voice` field and `@style` as
 `instructions` — that is the contract for models with a voice catalogue. Models
@@ -124,9 +187,6 @@ without one reject both: they are listed in `PROMPT_VOICE_MODELS` and get the
 description prepended to `input` instead, with the text in quotes. Those models
 are asked for `wav` (their PCM header lies about rate and channel count) and the
 answer is levelled to 24 kHz mono before it reaches the cache.
-
-`--tts` overrides the provider for every voice. `TALKMASTER_TTS_ENDPOINT`
-overrides the endpoint. Unknown providers are an error, not a fallback.
 
 ### Mixing
 
@@ -198,6 +258,11 @@ are usually pointless in a feed player, so set `chapters="false"` there.
   `endsync` target.
 - Only `mp4` carries chapters/artwork; other containers ignore them. Video
   outputs come from `mp4` only (`video` elsewhere is a check error).
+- Gemini runs single-speaker: no multi-speaker mode, streaming, or voice
+  design; one request per unit.
+- Provider configuration is per provider, not per voice. A shared
+  `talkmaster.toml` cannot give the same voice id two different sources; name
+  two provider entries instead.
 - No feed generation, upload, or chapter-image URL rewriting. Those belong to a
   publisher.
 

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// A speech backend kind. The names are what episodes and `talkmaster.toml`
-/// refer to; the renderer only implements `silent` and `openrouter` so far.
+/// refer to; each kind dispatches to its own request module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Silent,

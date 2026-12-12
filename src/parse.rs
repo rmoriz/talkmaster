@@ -125,6 +125,10 @@ fn parse_show(node: roxmltree::Node) -> Result<Show> {
         artwork_credit: None,
         artwork_copyright: None,
         artwork_source: None,
+        artwork_prompt: None,
+        artwork_provider: None,
+        artwork_model: None,
+        artwork_color: None,
         author: None,
         category: None,
         link: None,
@@ -132,11 +136,27 @@ fn parse_show(node: roxmltree::Node) -> Result<Show> {
     for child in elements(node) {
         match child.tag_name().name() {
             "artwork" => {
-                forbid_attrs(child, &["src", "credit", "copyright", "source"])?;
+                forbid_attrs(
+                    child,
+                    &[
+                        "src",
+                        "credit",
+                        "copyright",
+                        "source",
+                        "prompt",
+                        "provider",
+                        "model",
+                        "color",
+                    ],
+                )?;
                 show.artwork = Some(required(child, "src")?);
                 show.artwork_credit = optional(child, "credit");
                 show.artwork_copyright = optional(child, "copyright");
                 show.artwork_source = optional(child, "source");
+                show.artwork_prompt = optional(child, "prompt");
+                show.artwork_provider = optional(child, "provider");
+                show.artwork_model = optional(child, "model");
+                show.artwork_color = optional(child, "color");
             }
             "author" => show.author = Some(text(child)),
             "category" => show.category = Some(text(child)),
@@ -904,6 +924,51 @@ mod tests {
             episode.show.artwork_source.as_deref(),
             Some("https://example.org/art")
         );
+    }
+
+    #[test]
+    fn parses_generated_artwork_variants() {
+        let auto = DOCUMENT.replace(
+            "<show name=\"Minimal\"/>",
+            "<show name=\"Minimal\"><artwork src=\"auto\" prompt=\"zwei Mikrofone auf einem warmen Tisch\" provider=\"gemini\" model=\"gemini-nano-banana-3\" credit=\"Cover\"/></show>",
+        );
+        let episode = parse_episode(&auto).unwrap();
+        assert_eq!(episode.show.artwork.as_deref(), Some("auto"));
+        assert_eq!(
+            episode.show.artwork_prompt.as_deref(),
+            Some("zwei Mikrofone auf einem warmen Tisch")
+        );
+        assert_eq!(episode.show.artwork_provider.as_deref(), Some("gemini"));
+        assert_eq!(
+            episode.show.artwork_model.as_deref(),
+            Some("gemini-nano-banana-3")
+        );
+        assert_eq!(episode.show.artwork_credit.as_deref(), Some("Cover"));
+        assert!(episode.show.artwork_color.is_none());
+
+        let card = DOCUMENT.replace(
+            "<show name=\"Minimal\"/>",
+            "<show name=\"Minimal\"><artwork src=\"card\" color=\"#1d2a35\" copyright=\"talkmaster\"/></show>",
+        );
+        let episode = parse_episode(&card).unwrap();
+        assert_eq!(episode.show.artwork.as_deref(), Some("card"));
+        assert_eq!(episode.show.artwork_color.as_deref(), Some("#1d2a35"));
+        assert_eq!(
+            episode.show.artwork_copyright.as_deref(),
+            Some("talkmaster")
+        );
+        assert!(episode.show.artwork_prompt.is_none());
+        assert!(episode.show.artwork_provider.is_none());
+    }
+
+    #[test]
+    fn rejects_an_unknown_artwork_attribute() {
+        let broken = DOCUMENT.replace(
+            "<show name=\"Minimal\"/>",
+            "<show name=\"Minimal\"><artwork src=\"card\" tint=\"red\"/></show>",
+        );
+        let error = parse_episode(&broken).unwrap_err().to_string();
+        assert!(error.contains("tint"), "{error}");
     }
 
     #[test]

@@ -34,13 +34,56 @@ impl Episode {
 pub struct Show {
     pub name: String,
     pub kind: Option<String>,
+    /// `src` of `<artwork>`: a file path, `card`, or `auto`.
     pub artwork: Option<String>,
     pub artwork_credit: Option<String>,
     pub artwork_copyright: Option<String>,
     pub artwork_source: Option<String>,
+    /// AI prompt for `src="auto"`; unused for a file or a card.
+    pub artwork_prompt: Option<String>,
+    /// Provider override for `src="auto"`; default `openai`.
+    pub artwork_provider: Option<String>,
+    /// Model override for `src="auto"`; the default depends on the provider.
+    pub artwork_model: Option<String>,
+    /// Card background as `#rrggbb`; default `#111111`.
+    pub artwork_color: Option<String>,
     pub author: Option<String>,
     pub category: Option<String>,
     pub link: Option<String>,
+}
+
+impl Show {
+    /// Whether `src` asks talkmaster to produce the cover instead of naming a file.
+    pub fn artwork_generated(&self) -> Option<Artwork> {
+        match self.artwork.as_deref() {
+            Some("card") => Some(Artwork::Card),
+            Some("auto") => Some(Artwork::Auto),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Artwork {
+    Card,
+    Auto,
+}
+
+impl Artwork {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "card" => Some(Artwork::Card),
+            "auto" => Some(Artwork::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Artwork::Card => "card",
+            Artwork::Auto => "auto",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

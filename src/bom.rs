@@ -3,7 +3,8 @@
 use anyhow::Result;
 use serde::Serialize;
 
-use crate::model::{Episode, Node, Role};
+use crate::image;
+use crate::model::{Artwork, Episode, Node, Role};
 
 #[derive(Debug, Serialize)]
 pub struct Entry {
@@ -16,18 +17,37 @@ pub struct Entry {
     pub copyright: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Prompt of a generated (`src="auto"`) cover.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Model of a generated (`src="auto"`) cover.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 pub fn build(episode: &Episode) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(file) = &episode.show.artwork {
+        let variant = Artwork::parse(file);
         entries.push(Entry {
             kind: "artwork",
-            context: "show".to_string(),
+            context: match variant {
+                Some(Artwork::Card) => "show · generated card".to_string(),
+                Some(Artwork::Auto) => "show · generated".to_string(),
+                None => "show".to_string(),
+            },
             file: file.clone(),
             credit: episode.show.artwork_credit.clone(),
             copyright: episode.show.artwork_copyright.clone(),
             source: episode.show.artwork_source.clone(),
+            prompt: match variant {
+                Some(Artwork::Auto) => episode.show.artwork_prompt.clone(),
+                _ => None,
+            },
+            model: match variant {
+                Some(Artwork::Auto) => Some(image::model_label(&episode.show)),
+                _ => None,
+            },
         });
     }
     for pool in &episode.pools {
@@ -39,6 +59,8 @@ pub fn build(episode: &Episode) -> Vec<Entry> {
                 credit: item.credit.clone().or_else(|| pool.credit.clone()),
                 copyright: item.copyright.clone().or_else(|| pool.copyright.clone()),
                 source: item.source.clone().or_else(|| pool.source.clone()),
+                prompt: None,
+                model: None,
             });
         }
     }
@@ -59,6 +81,8 @@ fn walk(node: &Node, entries: &mut Vec<Entry>) {
             credit: audio.credit.clone(),
             copyright: audio.copyright.clone(),
             source: audio.source.clone(),
+            prompt: None,
+            model: None,
         }),
         Node::Bed(bed) => entries.push(Entry {
             kind: "bed",
@@ -67,6 +91,8 @@ fn walk(node: &Node, entries: &mut Vec<Entry>) {
             credit: bed.credit.clone(),
             copyright: bed.copyright.clone(),
             source: bed.source.clone(),
+            prompt: None,
+            model: None,
         }),
         Node::Chapter(chapter) => {
             if let Some(image) = &chapter.img {
@@ -77,6 +103,8 @@ fn walk(node: &Node, entries: &mut Vec<Entry>) {
                     credit: chapter.img_credit.clone(),
                     copyright: chapter.img_copyright.clone(),
                     source: chapter.img_source.clone(),
+                    prompt: None,
+                    model: None,
                 });
             }
         }
@@ -96,17 +124,19 @@ fn walk(node: &Node, entries: &mut Vec<Entry>) {
 
 pub fn markdown(entries: &[Entry]) -> String {
     let mut out = String::from(
-        "| Kind | Where | File | Credit | Copyright | Source |\n| --- | --- | --- | --- | --- | --- |\n",
+        "| Kind | Where | File | Credit | Copyright | Source | Prompt | Model |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for entry in entries {
         out.push_str(&format!(
-            "| {} | {} | `{}` | {} | {} | {} |\n",
+            "| {} | {} | `{}` | {} | {} | {} | {} | {} |\n",
             entry.kind,
             escape(&entry.context),
             escape(&entry.file),
             escape(entry.credit.as_deref().unwrap_or("")),
             escape(entry.copyright.as_deref().unwrap_or("")),
             escape(entry.source.as_deref().unwrap_or("")),
+            escape(entry.prompt.as_deref().unwrap_or("")),
+            escape(entry.model.as_deref().unwrap_or("")),
         ));
     }
     out
@@ -163,6 +193,48 @@ mod tests {
             entries
                 .iter()
                 .any(|e| e.kind == "chapter-image" && e.credit.as_deref() == Some("Photo by B"))
+        );
+    }
+
+    #[test]
+    fn generated_covers_are_reported_with_their_variant() {
+        let auto = DOC.replace(
+            r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
+            r#"<artwork src="auto" prompt="zwei Mikrofone"/>"#,
+        );
+        let entries = build(&parse_episode(&auto).unwrap());
+        let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
+        assert!(artwork.context.contains("generated"), "{}", artwork.context);
+        assert_eq!(artwork.file, "auto");
+        assert_eq!(artwork.prompt.as_deref(), Some("zwei Mikrofone"));
+        assert_eq!(artwork.model.as_deref(), Some("gpt-image-2.5-flare"));
+        assert!(artwork.credit.is_none());
+
+        let gemini = DOC.replace(
+            r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="gemini"/>"#,
+        );
+        let entries = build(&parse_episode(&gemini).unwrap());
+        let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
+        assert_eq!(artwork.model.as_deref(), Some("gemini-nano-banana-3"));
+
+        let card = DOC.replace(
+            r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
+            r#"<artwork src="card" credit="Cover generated by talkmaster"/>"#,
+        );
+        let entries = build(&parse_episode(&card).unwrap());
+        let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
+        assert!(
+            artwork.context.contains("generated card"),
+            "{}",
+            artwork.context
+        );
+        assert_eq!(artwork.file, "card");
+        assert!(artwork.prompt.is_none());
+        assert!(artwork.model.is_none());
+        assert_eq!(
+            artwork.credit.as_deref(),
+            Some("Cover generated by talkmaster")
         );
     }
 }

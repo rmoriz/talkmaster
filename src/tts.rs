@@ -10,10 +10,10 @@ use sha2::{Digest, Sha256};
 use crate::log;
 use crate::model::*;
 
-mod config;
+pub(crate) mod config;
 mod gemini;
 mod openai;
-mod request;
+pub(crate) mod request;
 
 pub const TTS_RATE: u32 = 24_000;
 

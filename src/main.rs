@@ -2,6 +2,7 @@
 
 mod bom;
 mod encode;
+mod image;
 mod log;
 mod mix;
 mod model;
@@ -169,6 +170,10 @@ fn render(
         episode.postproduction.effects.len()
     ));
     mix::mix(&resolved, &episode.mix, &episode.postproduction, &mix_path)?;
+
+    // The cover comes after the mix because a card shows the programme length.
+    log::step("artwork");
+    image::generate(&mut episode, &root, &config, resolved.duration, force)?;
 
     let base = match out {
         None => root.clone(),

@@ -3,10 +3,42 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
+/// How a request kind words its own failures, so an image request does not
+/// report a speech problem.
+#[derive(Clone, Copy, Debug)]
+pub struct Wording {
+    /// The operation, part of the final message after the retries.
+    pub subject: &'static str,
+    /// The payload, part of the empty-response message.
+    pub empty: &'static str,
+}
+
+pub const SPEECH: Wording = Wording {
+    subject: "Sprachausgabe",
+    empty: "Audio",
+};
+
+pub const IMAGE: Wording = Wording {
+    subject: "Bildgenerierung",
+    empty: "Bild",
+};
+
 /// POST a JSON body and return the raw response. Rate limits, server-side
 /// failures, and transport errors are retried a few times with growing pauses;
 /// a rejected request fails right away with the provider's own message.
 pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) -> Result<Vec<u8>> {
+    send(url, auth, &[], body, SPEECH)
+}
+
+/// The same request with extra headers and the caller's own wording. The Gemini
+/// image route needs an API revision header that no speech request sends.
+pub fn send(
+    url: &str,
+    auth: Option<(&'static str, String)>,
+    headers: &[(&'static str, &'static str)],
+    body: &Value,
+    wording: Wording,
+) -> Result<Vec<u8>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()?;
@@ -20,6 +52,9 @@ pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) 
             .header("Content-Type", "application/json")
             .header("User-Agent", "talkmaster/0.1")
             .json(body);
+        for (header, value) in headers {
+            request = request.header(*header, *value);
+        }
         if let Some((header, value)) = auth {
             request = request.header(header, value);
         }
@@ -42,7 +77,7 @@ pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) 
         };
         if status.is_success() {
             if bytes.is_empty() {
-                bail!("leere Audio-Antwort");
+                bail!("leere {}-Antwort", wording.empty);
             }
             return Ok(bytes.to_vec());
         }
@@ -53,7 +88,7 @@ pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) 
         }
         pause(attempt);
     }
-    bail!("Sprachausgabe scheitert: {last}")
+    bail!("{} scheitert: {last}", wording.subject)
 }
 
 /// Wait before the next attempt. The third attempt is the last one and is not

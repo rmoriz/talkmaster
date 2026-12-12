@@ -195,6 +195,7 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
         }
         if output.video.is_some() {
             // S28: a video output needs an image of its own or the show artwork.
+            // A generated cover satisfies it without a file existing yet.
             let image = output
                 .image
                 .as_deref()
@@ -202,7 +203,9 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
                 .with_context(|| {
                     format!("Video ohne Bild (image oder artwork): {}", output.file)
                 })?;
-            asset(root, image)?;
+            if output.image.is_some() || Artwork::parse(image).is_none() {
+                asset(root, image)?;
+            }
         } else if let Some(image) = &output.image {
             asset(root, image)?;
         }
@@ -241,8 +244,54 @@ fn collect_node_assets(node: &Node, out: &mut HashSet<String>) {
 }
 
 fn check_show_paths(episode: &Episode, root: &Path) -> Result<()> {
-    if let Some(artwork) = &episode.show.artwork {
-        asset(root, artwork)?;
+    let show = &episode.show;
+    if let Some(artwork) = &show.artwork {
+        match Artwork::parse(artwork) {
+            Some(Artwork::Card) => {
+                if show.artwork_prompt.is_some() {
+                    bail!("artwork src=\"card\" kennt kein prompt");
+                }
+                if show.artwork_provider.is_some() || show.artwork_model.is_some() {
+                    bail!("artwork src=\"card\" kennt provider und model nicht");
+                }
+                if let Some(color) = &show.artwork_color {
+                    check_color(color)?;
+                }
+            }
+            Some(Artwork::Auto) => {
+                if show.artwork_color.is_some() {
+                    bail!("artwork src=\"auto\" kennt keine color");
+                }
+                let prompt = show.artwork_prompt.as_deref().unwrap_or("").trim();
+                if prompt.is_empty() {
+                    bail!("artwork src=\"auto\" braucht ein prompt");
+                }
+                if let Some(provider) = &show.artwork_provider {
+                    crate::image::check_provider(provider.trim())?;
+                }
+            }
+            None => {
+                if show.artwork_prompt.is_some()
+                    || show.artwork_provider.is_some()
+                    || show.artwork_model.is_some()
+                    || show.artwork_color.is_some()
+                {
+                    bail!(
+                        "artwork: prompt, provider, model und color gibt es nur mit src=\"card\" oder src=\"auto\""
+                    );
+                }
+                asset(root, artwork)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A card background is exactly `#rrggbb`.
+fn check_color(value: &str) -> Result<()> {
+    let hex = value.trim().strip_prefix('#');
+    if hex.is_none_or(|hex| hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+        bail!("artwork color ist nicht #rrggbb: {value}");
     }
     Ok(())
 }
@@ -381,5 +430,101 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("Video ohne Bild"), "{error}");
+    }
+
+    #[test]
+    fn generated_covers_satisfy_the_video_rule_without_a_file() {
+        for artwork in [
+            r#"<artwork src="card"/>"#,
+            r#"<artwork src="auto" prompt="zwei Mikrofone"/>"#,
+        ] {
+            let document = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
+            validate(&crate::parse::parse_episode(&document).unwrap(), &root())
+                .unwrap_or_else(|error| panic!("{artwork}: {error}"));
+        }
+    }
+
+    #[test]
+    fn auto_needs_a_prompt_of_its_own() {
+        for artwork in [
+            r#"<artwork src="auto"/>"#,
+            r#"<artwork src="auto" prompt="   "/>"#,
+        ] {
+            let broken = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
+            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("braucht ein prompt"), "{artwork}: {error}");
+        }
+    }
+
+    #[test]
+    fn card_rejects_prompt_provider_and_model() {
+        for attribute in ["prompt=\"x\"", "provider=\"openai\"", "model=\"m\""] {
+            let broken = DOCUMENT.replace(
+                "<artwork src=\"cover.png\"/>",
+                &format!("<artwork src=\"card\" {attribute}/>"),
+            );
+            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("card"), "{attribute}: {error}");
+        }
+    }
+
+    #[test]
+    fn auto_rejects_a_card_colour() {
+        let broken = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r##"<artwork src="auto" prompt="x" color="#111111"/>"##,
+        );
+        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("color"), "{error}");
+    }
+
+    #[test]
+    fn a_card_colour_is_exactly_rrggbb() {
+        for colour in ["red", "#12345", "#1234567", "#gggggg", ""] {
+            let broken = DOCUMENT.replace(
+                "<artwork src=\"cover.png\"/>",
+                &format!("<artwork src=\"card\" color=\"{colour}\"/>"),
+            );
+            let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("#rrggbb"), "{colour}: {error}");
+        }
+        let good = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r##"<artwork src="card" color="#1D2A35"/>"##,
+        );
+        validate(&crate::parse::parse_episode(&good).unwrap(), &root()).unwrap();
+    }
+
+    #[test]
+    fn a_file_artwork_still_needs_its_file() {
+        let broken = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            "<artwork src=\"missing.png\"/>",
+        );
+        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Datei fehlt"), "{error}");
+    }
+
+    #[test]
+    fn an_image_kind_that_cannot_generate_is_rejected_without_a_key() {
+        let broken = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r#"<artwork src="auto" prompt="x" provider="openrouter"/>"#,
+        );
+        let error = validate(&crate::parse::parse_episode(&broken).unwrap(), &root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("openrouter"), "{error}");
+        assert!(error.contains("keine Bilder"), "{error}");
     }
 }

@@ -5,7 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// A speech backend kind. The names are what episodes and `talkmaster.toml`
-/// refer to; each kind dispatches to its own request module.
+/// refer to; each network kind dispatches to its own request module (silent
+/// dispatches nowhere, OpenRouter stays in `tts.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Silent,
@@ -125,21 +126,14 @@ impl ApiKey {
             ApiKey::Literal(_) => "aus talkmaster.toml".to_string(),
         }
     }
-
-    fn missing(&self) -> String {
-        match self {
-            ApiKey::Env(names) if !names.is_empty() => {
-                format!("{} ist nicht gesetzt", names.join(" oder "))
-            }
-            _ => "API-Schlüssel ist nicht gesetzt".to_string(),
-        }
-    }
 }
 
 /// A resolved provider: where to send a request and how to authenticate it.
 #[derive(Clone, Debug)]
 pub struct Backend {
     pub kind: Kind,
+    /// The name the voice asked for, whether a built-in kind or a config entry.
+    pub name: String,
     pub base_url: String,
     pub key: ApiKey,
 }
@@ -164,7 +158,11 @@ impl Backend {
         let key = self.key.get_with(env)?.filter(|key| !key.trim().is_empty());
         let Some(key) = key else {
             if self.kind.requires_key() {
-                bail!("{}", self.key.missing());
+                bail!(
+                    "{} ist nicht gesetzt (Anbieter {})",
+                    self.key.describe(),
+                    self.name
+                );
             }
             return Ok(None);
         };
@@ -284,6 +282,7 @@ impl Providers {
             };
             return Ok(Backend {
                 kind: entry.kind,
+                name: name.to_string(),
                 base_url,
                 key: entry.key.clone().unwrap_or_else(|| default_key(entry.kind)),
             });
@@ -291,11 +290,14 @@ impl Providers {
         if let Some(kind) = Kind::parse(name) {
             return Ok(Backend {
                 kind,
+                name: name.to_string(),
                 base_url: base_for(kind, name, env)?,
                 key: default_key(kind),
             });
         }
-        bail!("unbekannter TTS-Anbieter: {name}")
+        bail!(
+            "unbekannter TTS-Anbieter: {name} (Einträge kommen aus talkmaster.toml oder --config)"
+        )
     }
 }
 
@@ -372,8 +374,10 @@ mod tests {
             .resolve_with("openai", &env_of(&[]))
             .unwrap();
         assert_eq!(backend.kind, Kind::OpenAi);
+        assert_eq!(backend.name, "openai");
         assert_eq!(backend.base_url, "https://api.openai.com/v1");
-        assert!(backend.auth_header_with(&env_of(&[])).is_err());
+        let error = backend.auth_header_with(&env_of(&[])).unwrap_err();
+        assert!(error.to_string().contains("(Anbieter openai)"), "{error}");
     }
 
     #[test]
@@ -460,7 +464,21 @@ api_key_env = "LOCAL_KEY"
         let error = Providers::default()
             .resolve_with("openaii", &env_of(&[]))
             .unwrap_err();
-        assert!(error.to_string().contains("openaii"));
+        let text = error.to_string();
+        assert!(text.contains("openaii"), "{text}");
+        assert!(text.contains("talkmaster.toml"), "{text}");
+    }
+
+    #[test]
+    fn a_shadowing_entry_without_a_base_uses_the_environment() {
+        let text = r#"
+[providers.openai]
+kind = "openai"
+"#;
+        let providers = Providers::from_toml(text, &env_of(&[])).unwrap();
+        let env = env_of(&[("OPENAI_BASE_URL", "http://127.0.0.1:9000/v1")]);
+        let backend = providers.resolve_with("openai", &env).unwrap();
+        assert_eq!(backend.base_url, "http://127.0.0.1:9000/v1");
     }
 
     #[test]

@@ -123,16 +123,18 @@ pitch to compare.
 
 | Kind | Request | Auth | Style field | Default base URL | Environment |
 | --- | --- | --- | --- | --- | --- |
-| `openai` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
+| `openai` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` (not sent for `tts-1`/`tts-1-hd`) | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
 | `gemini` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `parts[].speech_metadata.style` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `GEMINI_BASE_URL` |
 | `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
 | `openai-compatible` | `POST {base}/audio/speech` | `Authorization: Bearer` when a key is set | `instructions` | none, required | `TALKMASTER_TTS_ENDPOINT`, `TALKMASTER_TTS_API_KEY` |
 | `silent` | – | – | – | – | – |
 
-`TALKMASTER_TTS_API_KEY` is also the fallback key for every keyed kind, and
-`TALKMASTER_TTS_ENDPOINT` the fallback base URL for the OpenAI-shaped kinds. A
-request is retried only for 429 and 5xx, with growing pauses; every other
-failure is reported at once, with the provider's own message when it has one.
+`TALKMASTER_TTS_API_KEY` is also the fallback key for every keyed kind.
+`TALKMASTER_TTS_ENDPOINT` is the fallback base URL for the OpenAI-shaped kinds
+(`openai`, `openrouter`, `openai-compatible`) and the only, hence required, base
+URL for `openai-compatible`. A request is retried only for 429, 5xx, and a
+transport failure, with growing pauses; every other failure is reported at once,
+with the provider's own message when it has one.
 
 Easy mode: `provider="openai"` needs only `OPENAI_API_KEY` and sends to
 `https://api.openai.com/v1`. Gemini needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
@@ -156,8 +158,10 @@ base_url = "https://api.openai.com/v1"
 api_key = "${OPENAI_API_KEY}"
 ```
 
-`${VAR}` is expanded in every string value, and an unset variable is an error
-that names it. Unknown keys and unknown kinds are errors too, so a typo cannot
+`${VAR}` is expanded in `base_url`, `api_key`, and `api_key_env`; `kind` is
+literal. An unset variable named by `api_key_env` fails at load time, while one
+inside `api_key` fails only when a request is made, so a fully cached render
+needs no key. Unknown keys and unknown kinds are errors too, so a typo cannot
 silently fall back to a default. An entry may shadow a built-in name; the file
 wins.
 
@@ -172,6 +176,10 @@ you meant.
 provider entry. `--config` picks the file; without it `TALKMASTER_CONFIG` is
 consulted, and the fallback is `<document dir>/talkmaster.toml`. A missing
 default file is not an error. Unknown providers are an error, not a fallback.
+
+The cache key covers the backend kind and its base URL instead of the provider
+name, so aliases that point at one endpoint share cached units and the first
+render after upgrading re-synthesizes each cached unit once.
 
 There is no Anthropic backend: the Claude API returns text and has no speech
 endpoint.

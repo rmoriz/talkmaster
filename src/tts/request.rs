@@ -23,14 +23,22 @@ pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) 
         if let Some((header, value)) = auth {
             request = request.header(header, value);
         }
-        let response = match request.send() {
-            Ok(response) => response,
-            Err(error) => bail!("Sprachausgabe scheitert: {error}"),
+        let exchange = match request.send() {
+            Ok(response) => {
+                let status = response.status();
+                response.bytes().map(|bytes| (status, bytes))
+            }
+            Err(error) => Err(error),
         };
-        let status = response.status();
-        let bytes = match response.bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => bail!("Sprachausgabe scheitert: {error}"),
+        let (status, bytes) = match exchange {
+            Ok(exchange) => exchange,
+            Err(error) => {
+                // A dropped connection is worth another try; the loop decides
+                // how often, and the last attempt leaves the error as it is.
+                last = error.to_string();
+                pause(attempt);
+                continue;
+            }
         };
         if status.is_success() {
             if bytes.is_empty() {
@@ -43,27 +51,33 @@ pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) 
         if !retryable(code) {
             bail!("{last}");
         }
-        if attempt < 2 {
-            std::thread::sleep(Duration::from_secs(2 * (attempt + 1)));
-        }
+        pause(attempt);
     }
     bail!("Sprachausgabe scheitert: {last}")
 }
 
+/// Wait before the next attempt. The third attempt is the last one and is not
+/// followed by a pause.
+fn pause(attempt: usize) {
+    if attempt < 2 {
+        std::thread::sleep(Duration::from_secs(2 * (attempt as u64 + 1)));
+    }
+}
+
 /// Retry only what a moment's wait can fix: rate limits and server faults. A
-/// rejected request will be rejected again, and a connection that never
-/// answered is not worth repeating.
+/// rejected request will be rejected again.
 fn retryable(status: u16) -> bool {
     status == 429 || (500..600).contains(&status)
 }
 
 /// The provider's own error message when there is one, the raw exchange
-/// otherwise.
+/// otherwise. The status stays in front either way, so a rejected request and
+/// an exhausted retry read the same.
 pub fn describe_error(status: u16, body: &[u8]) -> String {
     if let Ok(json) = serde_json::from_slice::<Value>(body)
         && let Some(message) = json.pointer("/error/message").and_then(Value::as_str)
     {
-        return message.to_string();
+        return format!("HTTP {status}: {message}");
     }
     format!("HTTP {status}: {}", String::from_utf8_lossy(body))
 }
@@ -75,7 +89,9 @@ mod tests {
     #[test]
     fn provider_errors_are_unwrapped() {
         let body = br#"{"error":{"message":"model not found"}}"#;
-        assert!(describe_error(404, body).contains("model not found"));
+        let described = describe_error(404, body);
+        assert!(described.starts_with("HTTP 404: "), "{described}");
+        assert!(described.contains("model not found"));
         assert!(describe_error(500, b"boom").contains("boom"));
     }
 

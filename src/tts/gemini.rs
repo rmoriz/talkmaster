@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -64,6 +64,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
     let pcm = STANDARD
         .decode(data)
         .context("Gemini-Audio ist kein Base64")?;
+    // An empty payload would otherwise become a silent 44-byte WAV that the
+    // cache keeps forever.
+    if pcm.is_empty() {
+        bail!("Gemini-Antwort ohne Audio");
+    }
     if openai::needs_conversion(&pcm) {
         to_mix_rate(&pcm)
     } else {
@@ -151,5 +156,19 @@ mod tests {
                 .unwrap();
         let bytes = serde_json::to_vec(&json).unwrap();
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn empty_audio_is_an_error() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":""}}]}}]}"#,
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&json).unwrap();
+        let error = decode(&bytes).unwrap_err();
+        assert!(
+            error.to_string().contains("Gemini-Antwort ohne Audio"),
+            "{error}"
+        );
     }
 }

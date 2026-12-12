@@ -271,17 +271,18 @@ fn execute(jobs: &[UnitJob], workers: usize, guard: &VoiceGuard) -> Vec<Mutex<Op
 
 fn synthesize_unit(job: &UnitJob) -> Result<()> {
     let pcm = match job.backend.kind {
-        config::Kind::Silent => silent(&job.text),
+        config::Kind::Silent => Ok(silent(&job.text)),
         config::Kind::OpenRouter => {
-            openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)?
+            openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)
         }
         config::Kind::OpenAi | config::Kind::OpenAiCompatible => {
-            openai::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())?
+            openai::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
         config::Kind::Gemini => {
-            gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())?
+            gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
-    };
+    }
+    .with_context(|| format!("Stimme {} · Einheit {}", job.speaker, job.key))?;
     write_wav(&job.file, &pcm)
 }
 
@@ -597,7 +598,6 @@ fn unit_key(
         text,
         backend.kind.as_str(),
         &backend.base_url,
-        &voice.provider,
         &voice.model,
         &voice.name,
         style.unwrap_or(""),
@@ -877,19 +877,58 @@ mod tests {
         assert_eq!(guard.reference("host"), Some(124.0));
     }
 
+    fn backend(name: &str, kind: config::Kind, base_url: &str) -> config::Backend {
+        config::Backend {
+            kind,
+            name: name.to_string(),
+            base_url: base_url.to_string(),
+            key: config::ApiKey::None,
+        }
+    }
+
     #[test]
     fn unit_key_separates_prompt_and_catalog_voices() {
-        let backend = config::Backend {
-            kind: config::Kind::OpenRouter,
-            base_url: "https://openrouter.ai/api/v1".to_string(),
-            key: config::ApiKey::None,
-        };
+        let backend = backend(
+            "openrouter",
+            config::Kind::OpenRouter,
+            "https://openrouter.ai/api/v1",
+        );
         let prompt = voice("n");
         let mut catalog = voice("n");
         catalog.model = "google/gemini-3.8-flash-tts".to_string();
         let prompt_key = unit_key("Hallo.", &backend, &prompt, None, 1.0, 0.0, "de");
         let catalog_key = unit_key("Hallo.", &backend, &catalog, None, 1.0, 0.0, "de");
         assert_ne!(prompt_key, catalog_key);
+    }
+
+    #[test]
+    fn aliases_to_one_endpoint_share_a_key() {
+        let first = backend(
+            "a",
+            config::Kind::OpenAiCompatible,
+            "http://127.0.0.1:9000/v1",
+        );
+        let second = backend(
+            "b",
+            config::Kind::OpenAiCompatible,
+            "http://127.0.0.1:9000/v1",
+        );
+        let spoken = voice("n");
+        assert_eq!(
+            unit_key("Hallo.", &first, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hallo.", &second, &spoken, None, 1.0, 0.0, "de")
+        );
+    }
+
+    #[test]
+    fn different_bases_get_different_keys() {
+        let here = backend("a", config::Kind::OpenAi, "http://127.0.0.1:9000/v1");
+        let there = backend("a", config::Kind::OpenAi, "http://127.0.0.1:9100/v1");
+        let spoken = voice("n");
+        assert_ne!(
+            unit_key("Hallo.", &here, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hallo.", &there, &spoken, None, 1.0, 0.0, "de")
+        );
     }
 
     fn document() -> Episode {

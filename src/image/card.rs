@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 use fontdue::{Font, FontSettings};
+use sha2::{Digest, Sha256};
 
 use crate::log;
 use crate::model::{Artwork, Show};
@@ -43,7 +44,11 @@ pub(super) fn generate(
 ) -> Result<PathBuf> {
     let color = color_of(show);
     let length = format_duration(duration);
-    let key = cache_key(show, &length);
+    // The layout depends on the font, so the key has to read it before it can
+    // decide whether the cached image is still valid.
+    let font_path = find_font(&|name| std::env::var(name).ok())?;
+    let (font, bytes) = read_font(&font_path)?;
+    let key = cache_key(show, &length, &font);
     let path = dir.join(format!("{key}.png"));
     if path.exists() && !force {
         log::detail(&format!("Bildkarte aus Cache · {key}"));
@@ -53,7 +58,7 @@ pub(super) fn generate(
         "Bildkarte · {} · {length} · {color} · {key}",
         show.name
     ));
-    let font = load_font(&find_font(&|name| std::env::var(name).ok())?)?;
+    let font = parse_font(&font_path, bytes)?;
     render(root, &path, &font, &show.name, &length, color)?;
     Ok(path)
 }
@@ -61,10 +66,34 @@ pub(super) fn generate(
 /// The card rules that `check` can verify without ffmpeg.
 pub(super) fn check() -> Result<()> {
     let path = find_font(&|name| std::env::var(name).ok())?;
-    load_font(&path).map(|_| ())
+    let (_, bytes) = read_font(&path)?;
+    parse_font(&path, bytes).map(|_| ())
 }
 
-pub(super) fn cache_key(show: &Show, length: &str) -> String {
+/// The resolved font and a hash of its bytes. Switching fonts or editing the
+/// file in place changes the card key.
+pub(super) struct FontIdentity {
+    path: PathBuf,
+    digest: String,
+}
+
+impl FontIdentity {
+    fn new(path: &Path, bytes: &[u8]) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        Self {
+            path: path.to_path_buf(),
+            digest: hex::encode(hasher.finalize()),
+        }
+    }
+}
+
+/// Read a font for its identity, without parsing the glyph tables.
+pub(super) fn identity(path: &Path) -> Result<FontIdentity> {
+    read_font(path).map(|(identity, _)| identity)
+}
+
+pub(super) fn cache_key(show: &Show, length: &str, font: &FontIdentity) -> String {
     key(&[
         KEY_VERSION,
         Artwork::Card.as_str(),
@@ -72,6 +101,8 @@ pub(super) fn cache_key(show: &Show, length: &str) -> String {
         length,
         color_of(show),
         CARD_HINT,
+        &font.path.to_string_lossy(),
+        &font.digest,
     ])
 }
 
@@ -142,9 +173,13 @@ fn font_candidates() -> &'static [&'static str] {
     }
 }
 
-fn load_font(path: &Path) -> Result<Font> {
+fn read_font(path: &Path) -> Result<(FontIdentity, Vec<u8>)> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("Bildkarte: Schriftart nicht lesbar: {}", path.display()))?;
+    Ok((FontIdentity::new(path, &bytes), bytes))
+}
+
+fn parse_font(path: &Path, bytes: Vec<u8>) -> Result<Font> {
     Font::from_bytes(bytes, FontSettings::default()).map_err(|error| {
         anyhow!(
             "Bildkarte: Schriftart nicht lesbar ({}): {error}",
@@ -443,7 +478,9 @@ mod tests {
     use super::*;
 
     fn test_font() -> Font {
-        load_font(&find_font(&|_| None).expect("keine Systemschriftart gefunden")).unwrap()
+        let path = find_font(&|_| None).expect("keine Systemschriftart gefunden");
+        let (_, bytes) = read_font(&path).unwrap();
+        parse_font(&path, bytes).unwrap()
     }
 
     #[test]
@@ -512,12 +549,33 @@ mod tests {
     }
 
     #[test]
-    fn the_key_covers_layout_title_length_colour_and_variant() {
-        let base = entry("Titel", "1:00", CARD_COLOR);
-        assert_eq!(base, entry("Titel", "1:00", CARD_COLOR));
-        assert_ne!(base, entry("Anderer", "1:00", CARD_COLOR));
-        assert_ne!(base, entry("Titel", "2:00", CARD_COLOR));
-        assert_ne!(base, entry("Titel", "1:00", "#222222"));
+    fn the_key_covers_layout_title_length_colour_variant_and_font() {
+        let font = font_identity("/System/Library/Fonts/Supplemental/Arial.ttf", "aa");
+        let base = cache_key(&probe_show("Titel", None), "1:00", &font);
+        assert_eq!(base, cache_key(&probe_show("Titel", None), "1:00", &font));
+        assert_ne!(base, cache_key(&probe_show("Anderer", None), "1:00", &font));
+        assert_ne!(base, cache_key(&probe_show("Titel", None), "2:00", &font));
+        assert_ne!(
+            base,
+            cache_key(&probe_show("Titel", Some("#222222")), "1:00", &font)
+        );
+        // A different font path or a different font file changes the key.
+        assert_ne!(
+            base,
+            cache_key(
+                &probe_show("Titel", None),
+                "1:00",
+                &font_identity("/System/Library/Fonts/Supplemental/Verdana.ttf", "aa")
+            )
+        );
+        assert_ne!(
+            base,
+            cache_key(
+                &probe_show("Titel", None),
+                "1:00",
+                &font_identity("/System/Library/Fonts/Supplemental/Arial.ttf", "bb")
+            )
+        );
         assert_eq!(base.len(), 16);
         assert_ne!(
             base,
@@ -527,20 +585,53 @@ mod tests {
                 "Titel",
                 "1:00",
                 CARD_COLOR,
-                CARD_HINT
+                CARD_HINT,
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "aa"
             ])
         );
     }
 
-    fn entry(title: &str, length: &str, color: &str) -> String {
-        key(&[
-            KEY_VERSION,
-            Artwork::Card.as_str(),
-            title,
-            length,
-            color,
-            CARD_HINT,
-        ])
+    #[test]
+    fn a_changed_font_file_changes_the_key_at_the_same_path() {
+        let dir = std::env::temp_dir().join(format!("talkmaster-font-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.ttf");
+        let show = probe_show("Titel", None);
+        std::fs::write(&path, b"first font").unwrap();
+        let before = cache_key(&show, "1:00", &identity(&path).unwrap());
+        std::fs::write(&path, b"second font").unwrap();
+        let after = identity(&path).unwrap();
+        assert_ne!(before, cache_key(&show, "1:00", &after));
+        assert_eq!(
+            cache_key(&show, "1:00", &after),
+            cache_key(&show, "1:00", &identity(&path).unwrap())
+        );
+    }
+
+    fn probe_show(title: &str, color: Option<&str>) -> Show {
+        Show {
+            name: title.to_string(),
+            kind: None,
+            artwork: Some("card".to_string()),
+            artwork_credit: None,
+            artwork_copyright: None,
+            artwork_source: None,
+            artwork_prompt: None,
+            artwork_provider: None,
+            artwork_model: None,
+            artwork_color: color.map(str::to_string),
+            author: None,
+            category: None,
+            link: None,
+        }
+    }
+
+    fn font_identity(path: &str, digest: &str) -> FontIdentity {
+        FontIdentity {
+            path: PathBuf::from(path),
+            digest: digest.to_string(),
+        }
     }
 
     #[test]

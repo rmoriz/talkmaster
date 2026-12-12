@@ -39,12 +39,14 @@ There are two variants:
 - **One generated cover per episode**, cached content-addressed at
   `.talkmaster/cache/images/<hash>.png`. The hash starts with a format version
   and covers the variant and everything that shapes the image (kind, base URL,
-  model, prompt; title, duration, colour, hint for the card). `--force`
-  regenerates.
-- **Provider names resolve through the registry.** `check` and `bom` use the
-  kind of a `[providers.<name>]` entry when one exists and the built-in kind
-  otherwise; an unknown provider name is a `check` error, not a render
-  surprise. `src` is trimmed for the reserved values `card` and `auto`.
+  model, prompt; title, duration, colour, hint, and the resolved font — its
+  path plus a SHA-256 of its bytes — for the card). `--force` regenerates.
+- **Provider names resolve through the registry.** `check`, `bom`, and `render`
+  accept `--config <path>`; without it `TALKMASTER_CONFIG` or
+  `<document dir>/talkmaster.toml` applies. The kind of a `[providers.<name>]`
+  entry wins over the built-in kind; an unknown provider name is a `check`
+  error, not a render surprise. `src` is trimmed for the reserved values
+  `card` and `auto`.
 - **Image requests are single-shot.** Generation is billed and not idempotent,
   so they are not retried and time out after 300 seconds. Speech keeps its
   retries and 120-second timeout.

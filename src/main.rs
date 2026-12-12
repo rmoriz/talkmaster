@@ -33,7 +33,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Parse and validate a document. No audio is produced.
-    Check { doc: PathBuf },
+    Check {
+        doc: PathBuf,
+        /// Provider definitions (default: <document dir>/talkmaster.toml).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Print a bill of materials: every asset with its credits.
     Bom {
         doc: PathBuf,
@@ -43,6 +48,9 @@ enum Command {
         /// Write to a file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Provider definitions (default: <document dir>/talkmaster.toml).
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Render a document into every output it declares.
     Render {
@@ -72,8 +80,13 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     log::set(cli.verbose);
     match cli.command {
-        Command::Check { doc } => check(&doc),
-        Command::Bom { doc, json, out } => bill_of_materials(&doc, json, out),
+        Command::Check { doc, config } => check(&doc, config),
+        Command::Bom {
+            doc,
+            json,
+            out,
+            config,
+        } => bill_of_materials(&doc, json, out, config),
         Command::Render {
             doc,
             force,
@@ -86,11 +99,11 @@ fn main() -> Result<()> {
     }
 }
 
-fn check(doc: &Path) -> Result<()> {
+fn check(doc: &Path, config: Option<PathBuf>) -> Result<()> {
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let episode = parse::parse_episode(&text)?;
-    let providers = tts::config::Providers::load(&root, None)?;
+    let providers = tts::config::Providers::load(&root, config.as_deref())?;
     log::step("validate");
     validate::validate(&episode, &root, &providers)?;
     let mut speeches = 0;
@@ -104,11 +117,16 @@ fn check(doc: &Path) -> Result<()> {
     Ok(())
 }
 
-fn bill_of_materials(doc: &Path, json: bool, out: Option<PathBuf>) -> Result<()> {
+fn bill_of_materials(
+    doc: &Path,
+    json: bool,
+    out: Option<PathBuf>,
+    config: Option<PathBuf>,
+) -> Result<()> {
     let (text, root) = read_document(doc)?;
     log::step(&format!("parse {}", doc.display()));
     let episode = parse::parse_episode(&text)?;
-    let providers = tts::config::Providers::load(&root, None)?;
+    let providers = tts::config::Providers::load(&root, config.as_deref())?;
     log::step("validate");
     validate::validate(&episode, &root, &providers)?;
     let entries = bom::build(&episode, &providers);

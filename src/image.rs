@@ -166,6 +166,11 @@ mod tests {
         episode
     }
 
+    fn card_font() -> card::FontIdentity {
+        let path = card::find_font(&|_| None).expect("keine Schriftart für den Test");
+        card::identity(&path).unwrap()
+    }
+
     #[test]
     fn formats_durations_below_and_above_an_hour() {
         assert_eq!(format_duration(59.4), "0:59");
@@ -191,12 +196,14 @@ mod tests {
     }
 
     #[test]
-    fn cached_card_needs_no_font_and_no_ffmpeg() {
+    fn cached_card_skips_the_renderer() {
         let root = dir("card-cache");
         let mut episode = episode("card");
         episode.show.name = "Titel: mit 'Sonderzeichen' 50% \\ ok".to_string();
-        let expected =
-            images_dir(&root).join(format!("{}.png", card::cache_key(&episode.show, "1:02:05")));
+        let expected = images_dir(&root).join(format!(
+            "{}.png",
+            card::cache_key(&episode.show, "1:02:05", &card_font())
+        ));
         std::fs::create_dir_all(expected.parent().unwrap()).unwrap();
         std::fs::write(&expected, b"card").unwrap();
         generate(&mut episode, &root, &config(""), 3725.0, false).unwrap();
@@ -256,8 +263,10 @@ mod tests {
 
         let mut episode = episode("card");
         episode.show.name = "Ein Titel mit Umlauten: äöü".to_string();
-        let cache =
-            images_dir(&root).join(format!("{}.png", card::cache_key(&episode.show, "1:01")));
+        let cache = images_dir(&root).join(format!(
+            "{}.png",
+            card::cache_key(&episode.show, "1:01", &card_font())
+        ));
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, b"cached").unwrap();
 

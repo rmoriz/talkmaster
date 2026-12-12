@@ -34,13 +34,17 @@ talkmaster check episode.xml
 talkmaster bom episode.xml
 talkmaster bom episode.xml --json --out bom.json
 
+# Use named provider definitions from a specific file.
+talkmaster check episode.xml --config studio.toml
+talkmaster bom episode.xml --config studio.toml
+
 # Render every output the document declares.
 talkmaster render episode.xml
 
 # Render with silence instead of speech (for layout tests).
 talkmaster render episode.xml --tts silent
 
-# Use named provider definitions from a specific file.
+# Render with provider definitions from a specific file.
 talkmaster render episode.xml --config studio.toml
 
 # Ignore caches and redo everything.
@@ -178,9 +182,10 @@ full URL for any other route is treated as a base and will not reach the route
 you meant.
 
 `--tts` overrides the provider for every voice; the name is a built-in kind or a
-provider entry. `--config` picks the file; without it `TALKMASTER_CONFIG` is
-consulted, and the fallback is `<document dir>/talkmaster.toml`. A missing
-default file is not an error. Unknown providers are an error, not a fallback.
+provider entry. `--config` picks the file for `check`, `bom`, and `render`;
+without it `TALKMASTER_CONFIG` is consulted, and the fallback is
+`<document dir>/talkmaster.toml`. A missing default file is not an error.
+Unknown providers are an error, not a fallback.
 
 The cache key covers the backend kind and its base URL instead of the provider
 name, so aliases that point at one endpoint share cached units and the first
@@ -276,8 +281,9 @@ needs the programme length. The result lands in the content-addressed cache at
 `.talkmaster/cache/images/<hash>.png` and the render points the show artwork at
 it, so artwork embedding and video still frames work unchanged. The hash covers
 a format version plus everything that shapes the image: the variant; for a card
-the title, length, colour, and hint; for `auto` the kind, base URL, model, and
-prompt. `--force` regenerates the cover. A failed card or image request aborts
+the title, length, colour, hint, and the resolved font (path and a hash of its
+bytes); for `auto` the kind, base URL, model, and prompt. `--force` regenerates
+the cover. A failed card or image request aborts
 `render`; there is no fallback to a missing file. A generated cover lives on
 the show: `image="card"` or `image="auto"` on an `<output>` is a check error.
 

@@ -12,6 +12,8 @@ use crate::log;
 use crate::model::*;
 
 mod config;
+mod openai;
+mod request;
 
 pub const TTS_RATE: u32 = 24_000;
 
@@ -272,6 +274,9 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         config::Kind::Silent => silent(&job.text),
         config::Kind::OpenRouter => {
             openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)?
+        }
+        config::Kind::OpenAi | config::Kind::OpenAiCompatible => {
+            openai::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())?
         }
         other => bail!("unbekannter TTS-Anbieter: {}", other.as_str()),
     };
@@ -645,7 +650,7 @@ fn voice_prompt(text: &str, voice: &Voice, style: Option<&str>) -> String {
 /// the body can be 48 kHz stereo. A `wav` response carries the truth, so those
 /// model outputs are fetched as WAV and levelled to the rate the rest of the
 /// pipeline expects.
-fn to_mix_rate(wav: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn to_mix_rate(wav: &[u8]) -> Result<Vec<u8>> {
     let mut child = std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",

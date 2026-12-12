@@ -115,7 +115,7 @@ mode, and the provider stays the only thing a voice has to name.
 | `openai` | `https://api.openai.com/v1` | `POST {base}/audio/speech` | `Authorization: Bearer` | `voice` | `instructions` | `pcm`, 24 kHz mono |
 | `openai-compatible` | none; required | same as `openai` | Bearer, omitted when no key | `voice` | `instructions` | `pcm`; sniff RIFF |
 | `openrouter` | `https://openrouter.ai/api/v1` | same as today | Bearer | `voice`, or prompt text for `PROMPT_VOICE_MODELS` | `instructions` | `pcm`; `wav` for prompt models |
-| `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` | `parts[].speech_metadata.style` | base64 audio; ask for `AUDIO_L16`, sniff RIFF |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` | `parts[].speech_metadata.style` | base64 WAV; fall back to L16 LE |
 | `silent` | – | – | – | – | – | local silence |
 
 A backend is a small value: `kind`, resolved `base_url`, optional `api_key`.
@@ -135,9 +135,12 @@ OpenAI and OpenAI-compatible:
 }
 ```
 
-`instructions` is omitted without a style. `speed` is not sent: the pipeline
-already applies it in the mix and divides unit durations on assignment, and
-sending it as well would apply it twice. `response_format: "pcm"` is the raw
+`instructions` is omitted without a style. For the `openai` kind it is also
+omitted for `tts-1` and `tts-1-hd`, which predate the prompt controls and may
+reject the field; compatible servers get it whenever a style exists, because
+their model names say nothing about what they accept. `speed` is not sent: the
+pipeline already applies it in the mix and divides unit durations on assignment,
+and sending it as well would apply it twice. `response_format: "pcm"` is the raw
 24 kHz 16-bit mono stream the cache stores.
 
 If the response body begins with `RIFF` (a compatible server that ignores
@@ -158,7 +161,7 @@ Gemini:
   }],
   "generationConfig": {
     "responseModalities": ["AUDIO"],
-    "responseFormat": { "audio": { "mimeType": "AUDIO_L16", "sampleRate": 24000 } },
+    "responseFormat": { "audio": { "mimeType": "AUDIO_WAV", "sampleRate": 24000 } },
     "speechConfig": {
       "voiceConfig": {
         "prebuiltVoiceConfig": { "voiceName": "<voice/@name>" }
@@ -174,10 +177,17 @@ because it is accepted by both the 3.8 models and the older preview models; the
 document names the model, so the backend should not gate on it.
 
 Response: take `candidates[0].content.parts[]`, find the part with
-`inlineData.data`, base64-decode it. `AUDIO_L16` at 24 kHz means the bytes are
-already what `write_wav` wants. If the body starts with `RIFF`, level it through
-`to_mix_rate` instead. On a non-2xx response, surface `error.message` when the
-JSON has one; otherwise the status and the body.
+`inlineData.data`, base64-decode it. The request asks for `AUDIO_WAV` explicitly
+rather than relying on the model generation's default (3.8 is WAV, 3.1 preview
+was headerless L16). A WAV body states its own rate, channel count, and sample
+order, so it goes through `to_mix_rate` and none of that has to be guessed. Only
+if a model ignores the override and returns headerless bytes are they taken as
+24 kHz mono 16-bit little-endian, which is what Google's audio-format table
+documents for `AUDIO_L16`. No byte swap is attempted: the WAV path makes the
+question moot, and a wrong swap would turn every unit into noise.
+
+On a non-2xx response, surface `error.message` when the JSON has one; otherwise
+the status and the body.
 
 OpenRouter keeps its current shape, including the prompt-voice models that put
 the description and quoted text into `input` and ask for `wav`.
@@ -198,7 +208,15 @@ A config entry wins over the environment for the fields it sets, so a committed
 `talkmaster.toml` can pin an endpoint while the key still comes from the
 environment. Within an entry, `api_key` and `api_key_env` are alternatives;
 `api_key` wins if both are present. `api_key_env` names a variable that is read
-at resolution time; if it is unset the render fails with that name.
+when a request is made, not while jobs are collected.
+
+Resolution happens in two stages. While the job list is built, only the backend
+identity is resolved — kind and base URL — because that is all the cache key
+needs. Credentials are looked up in the request helper, at the moment a unit is
+about to be sent. A document whose units are all cached therefore renders
+offline without any key, exactly as it does today, and a missing key fails only
+where the network would have been used, including a guard retry. The error names
+the provider and the variable.
 
 `openai-compatible` has no default base URL and no required key: local servers
 often run without auth. If no key is resolved, no `Authorization` header is
@@ -206,12 +224,15 @@ sent. Every other network kind requires a key and fails with the variable it
 looked for (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`).
 
 `--tts <name>` still overrides the provider for every voice. In enhanced mode
-the name may be an alias; in easy mode it is a built-in. An unknown name is an
-error that mentions the config file.
+the name may be a provider entry; in easy mode it is a built-in. An unknown name
+is an error that mentions the config file.
 
-`silent` ignores endpoint and key. `TALKMASTER_TTS_ENDPOINT` keeps its current
-meaning as a global base-URL override, which is why it sits above the built-in
-defaults and below the more specific per-kind variables.
+`silent` ignores endpoint and key. `TALKMASTER_TTS_ENDPOINT` is a base URL like
+every other endpoint setting, and applies to the OpenAI-shaped kinds (`openai`,
+`openrouter`, `openai-compatible`); Gemini is redirected with `GEMINI_BASE_URL`
+or a provider entry. Before the route is appended, a trailing `/audio/speech` is
+stripped, so a value written for the old full-endpoint semantics keeps working
+instead of turning into `…/audio/speech/audio/speech`.
 
 ### Config file
 
@@ -294,19 +315,26 @@ reporting. Empty bodies are an error.
 - Resolution precedence using an injected environment lookup (not `std::env`,
   so tests stay parallel-safe): config beats env, per-kind beats global,
   defaults last; missing key names the variable; compatible without key sends no
-  auth.
+  auth; a legacy `…/audio/speech` override is normalised to its base.
+- A fully cached document renders with no keys at all (the collector resolves
+  identity only), and a missing key surfaces when a unit actually needs the
+  network.
 - Request builders: OpenAI body has `response_format: pcm`, includes
-  `instructions` only with a style; Gemini body has `responseModalities:
-  ["AUDIO"]`, `responseFormat` L16 24 kHz, `prebuiltVoiceConfig.voiceName`,
-  and `speech_metadata` only with a style.
+  `instructions` only with a style and not for `tts-1`/`tts-1-hd`; Gemini body
+  has `responseModalities: ["AUDIO"]`, `responseFormat` `AUDIO_WAV` at 24 kHz,
+  `prebuiltVoiceConfig.voiceName`, and `speech_metadata` only with a style.
 - Response handling: raw PCM passes through; RIFF goes to the converter;
-  Gemini base64 is decoded and a missing part is an error.
+  Gemini base64 is decoded, a missing part is an error, and a non-WAV fallback
+  is treated as little-endian.
 - Cache key differs across kinds and base URLs, matches across aliases.
 - `--tts` unknown name errors.
 - Existing tests continue to pass (silent rendering, duplicate reuse, pitch
   guard).
 
-Network calls themselves are not part of the suite.
+Network calls themselves are not part of the suite. A live smoke test per
+backend is optional, needs the user's keys, and is not part of the deliverable;
+if one is run, it is a manual step and the Google error body names any rejected
+field.
 
 ### Documentation
 
@@ -327,9 +355,10 @@ only key. `--tts` help lists the built-in names and mentions aliases.
 - OpenAI's speech models are deprecated for January 2027. The backend is
   still correct for today's API and for compatible servers; the README says so.
 - Gemini's JSON field casing is inconsistent in its own docs. The design
-  follows the published REST examples; if a field is rejected, the error body
-  from Google names it, and the builder should adjust to the live API rather
-  than guess.
-- A user who set `TALKMASTER_TTS_ENDPOINT` to point OpenRouter elsewhere keeps
-  that behaviour, but now the variable also overrides OpenAI and Gemini
-  defaults when those are selected. The README states the precedence.
+  follows the published REST examples and pins them with offline tests. A live
+  check needs a key and the user's approval; without one, a rejected field would
+  surface only on the first real render, where Google's error body names it.
+- `TALKMASTER_TTS_ENDPOINT` keeps working for values that end in
+  `/audio/speech`, because that suffix is stripped. A full URL for any other
+  route is now treated as a base and will not do what it used to; the README
+  says so.

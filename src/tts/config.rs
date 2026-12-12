@@ -275,6 +275,19 @@ impl Providers {
         name: &str,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Backend> {
+        // A configured entry wins over a built-in name, so `[providers.openai]`
+        // can point at a proxy and supply its own credential.
+        if let Some(entry) = self.entries.get(name) {
+            let base_url = match &entry.base_url {
+                Some(base) => base.clone(),
+                None => base_for(entry.kind, name, env)?,
+            };
+            return Ok(Backend {
+                kind: entry.kind,
+                base_url,
+                key: entry.key.clone().unwrap_or_else(|| default_key(entry.kind)),
+            });
+        }
         if let Some(kind) = Kind::parse(name) {
             return Ok(Backend {
                 kind,
@@ -282,19 +295,7 @@ impl Providers {
                 key: default_key(kind),
             });
         }
-        let entry = self
-            .entries
-            .get(name)
-            .with_context(|| format!("unbekannter TTS-Anbieter: {name}"))?;
-        let base_url = match &entry.base_url {
-            Some(base) => base.clone(),
-            None => base_for(entry.kind, name, env)?,
-        };
-        Ok(Backend {
-            kind: entry.kind,
-            base_url,
-            key: entry.key.clone().unwrap_or_else(|| default_key(entry.kind)),
-        })
+        bail!("unbekannter TTS-Anbieter: {name}")
     }
 }
 
@@ -463,6 +464,23 @@ api_key_env = "LOCAL_KEY"
         let env = env_of(&[]);
         assert!(Providers::from_toml("[providers.x]\nkind = \"openai\"\nbaseurl = \"x\"\n", &env).is_err());
         assert!(Providers::from_toml("[providers.x]\nkind = \"claude\"\n", &env).is_err());
+    }
+
+    #[test]
+    fn an_entry_shadows_a_builtin_name() {
+        let text = r#"
+[providers.openai]
+kind = "openai"
+base_url = "http://127.0.0.1:9000/v1"
+api_key = "local-key"
+"#;
+        let providers = Providers::from_toml(text, &env_of(&[])).unwrap();
+        let backend = providers.resolve_with("openai", &env_of(&[])).unwrap();
+        assert_eq!(backend.base_url, "http://127.0.0.1:9000/v1");
+        assert_eq!(
+            backend.auth_header_with(&env_of(&[])).unwrap(),
+            Some(("Authorization", "Bearer local-key".to_string()))
+        );
     }
 
     #[test]

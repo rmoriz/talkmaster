@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::log;
 use crate::model::*;
 
+mod apple;
 pub(crate) mod config;
 mod gemini;
 mod openai;
@@ -95,6 +96,7 @@ pub fn synthesize_all(
         "{} Einheit(en), {workers} parallel",
         collector.jobs.len()
     ));
+    apple::ensure_voices(&apple_voices_to_check(&collector.jobs))?;
     let guard = VoiceGuard::new(config.voice_guard);
     let results = execute(&collector.jobs, workers, &guard);
     let mut cursor = 0;
@@ -113,6 +115,22 @@ pub fn synthesize_all(
         ));
     }
     Ok(())
+}
+
+/// The Apple voices of units that will actually be synthesized. Cached and
+/// duplicate units reuse a file that already exists, so they never need `say`
+/// — and a fully cached Apple document must keep rendering on a host without
+/// it. Names are deduplicated so each voice is reported once.
+fn apple_voices_to_check(jobs: &[UnitJob]) -> Vec<String> {
+    let mut names = Vec::new();
+    for job in jobs.iter().filter(|job| {
+        job.backend.kind == config::Kind::Apple && !job.cached && job.duplicate_of.is_none()
+    }) {
+        if !names.contains(&job.voice.name) {
+            names.push(job.voice.name.clone());
+        }
+    }
+    names
 }
 
 /// Walks the timeline and resolves every unit into a job. The document order of
@@ -281,6 +299,7 @@ fn execute(jobs: &[UnitJob], workers: usize, guard: &VoiceGuard) -> Vec<Mutex<Op
 fn synthesize_unit(job: &UnitJob) -> Result<()> {
     let pcm = match job.backend.kind {
         config::Kind::Silent => Ok(silent(&job.text)),
+        config::Kind::Apple => apple::synthesize(&job.voice, &job.text, &job.file),
         config::Kind::OpenRouter => {
             openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)
         }
@@ -1048,5 +1067,79 @@ mod tests {
         assert_eq!(speeches[0].unit_files[0], speeches[1].unit_files[0]);
         assert_eq!(speeches[0].unit_durations[0], speeches[1].unit_durations[0]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apple_units_do_not_share_keys_with_other_kinds() {
+        let apple = backend("apple", config::Kind::Apple, "");
+        let silent = backend("silent", config::Kind::Silent, "");
+        let spoken = voice("Anna");
+        assert_ne!(
+            unit_key("Hallo.", &apple, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hallo.", &silent, &spoken, None, 1.0, 0.0, "de")
+        );
+    }
+
+    #[test]
+    fn different_apple_voices_get_different_keys() {
+        let apple = backend("apple", config::Kind::Apple, "");
+        assert_ne!(
+            unit_key("Hallo.", &apple, &voice("Anna"), None, 1.0, 0.0, "de"),
+            unit_key(
+                "Hallo.",
+                &apple,
+                &voice("Anna (Premium)"),
+                None,
+                1.0,
+                0.0,
+                "de"
+            )
+        );
+    }
+
+    fn apple_job(
+        kind: config::Kind,
+        name: &str,
+        cached: bool,
+        duplicate_of: Option<usize>,
+    ) -> UnitJob {
+        UnitJob {
+            key: name.to_string(),
+            speaker: "a".to_string(),
+            text: "Hallo.".to_string(),
+            file: std::path::PathBuf::from("/nonexistent"),
+            voice: voice(name),
+            style: None,
+            speed: 1.0,
+            pitch: 0.0,
+            lang: "de".to_string(),
+            backend: backend("apple", kind, ""),
+            cached,
+            duplicate_of,
+        }
+    }
+
+    #[test]
+    fn only_uncached_unique_apple_voices_are_checked() {
+        let jobs = vec![
+            apple_job(config::Kind::Apple, "Anna (Premium)", false, None),
+            apple_job(config::Kind::Apple, "Anna (Premium)", false, Some(0)),
+            apple_job(config::Kind::Apple, "Petra (Premium)", true, None),
+            apple_job(config::Kind::Silent, "Stimme", false, None),
+            apple_job(config::Kind::OpenAi, "marin", false, None),
+        ];
+        assert_eq!(
+            apple_voices_to_check(&jobs),
+            vec!["Anna (Premium)".to_string()]
+        );
+    }
+
+    #[test]
+    fn cached_and_duplicate_apple_units_are_not_checked() {
+        let jobs = vec![
+            apple_job(config::Kind::Apple, "Anna (Premium)", true, None),
+            apple_job(config::Kind::Apple, "Petra (Premium)", false, Some(0)),
+        ];
+        assert!(apple_voices_to_check(&jobs).is_empty());
     }
 }

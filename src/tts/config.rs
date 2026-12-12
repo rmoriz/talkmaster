@@ -10,6 +10,7 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Silent,
+    Apple,
     OpenRouter,
     OpenAi,
     Gemini,
@@ -18,8 +19,9 @@ pub enum Kind {
 
 impl Kind {
     /// Every accepted name, in the order they are documented.
-    const NAMES: [&'static str; 5] = [
+    const NAMES: [&'static str; 6] = [
         "silent",
+        "apple",
         "openrouter",
         "openai",
         "gemini",
@@ -29,6 +31,7 @@ impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "silent" => Kind::Silent,
+            "apple" => Kind::Apple,
             "openrouter" => Kind::OpenRouter,
             "openai" => Kind::OpenAi,
             "gemini" => Kind::Gemini,
@@ -40,6 +43,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Silent => "silent",
+            Kind::Apple => "apple",
             Kind::OpenRouter => "openrouter",
             Kind::OpenAi => "openai",
             Kind::Gemini => "gemini",
@@ -48,7 +52,7 @@ impl Kind {
     }
 
     pub fn is_network(self) -> bool {
-        !matches!(self, Kind::Silent)
+        !matches!(self, Kind::Silent | Kind::Apple)
     }
 
     /// Whether a request needs a credential at all. A compatible endpoint may
@@ -61,6 +65,7 @@ impl Kind {
     fn key_env(self) -> &'static [&'static str] {
         match self {
             Kind::Silent => &[],
+            Kind::Apple => &[],
             Kind::OpenRouter => &["OPENROUTER_API_KEY", "TALKMASTER_TTS_API_KEY"],
             Kind::OpenAi => &["OPENAI_API_KEY", "TALKMASTER_TTS_API_KEY"],
             Kind::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY", "TALKMASTER_TTS_API_KEY"],
@@ -72,6 +77,7 @@ impl Kind {
     fn base_env(self) -> &'static [&'static str] {
         match self {
             Kind::Silent => &[],
+            Kind::Apple => &[],
             Kind::OpenRouter => &["OPENROUTER_BASE_URL", "TALKMASTER_TTS_ENDPOINT"],
             Kind::OpenAi => &["OPENAI_BASE_URL", "TALKMASTER_TTS_ENDPOINT"],
             Kind::Gemini => &["GEMINI_BASE_URL"],
@@ -82,6 +88,7 @@ impl Kind {
     fn default_base(self) -> Option<&'static str> {
         match self {
             Kind::Silent => Some(""),
+            Kind::Apple => Some(""),
             Kind::OpenRouter => Some("https://openrouter.ai/api/v1"),
             Kind::OpenAi => Some("https://api.openai.com/v1"),
             Kind::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
@@ -141,7 +148,7 @@ pub struct Backend {
 impl Backend {
     pub fn endpoint(&self, model: &str) -> String {
         match self.kind {
-            Kind::Silent => String::new(),
+            Kind::Silent | Kind::Apple => String::new(),
             Kind::Gemini => format!("{}/models/{model}:generateContent", self.base_url),
             _ => format!("{}/audio/speech", self.base_url),
         }
@@ -286,9 +293,15 @@ impl Providers {
         // A configured entry wins over a built-in name, so `[providers.openai]`
         // can point at a proxy and supply its own credential.
         if let Some(entry) = self.entries.get(name) {
-            let base_url = match &entry.base_url {
-                Some(base) => base.clone(),
-                None => base_for(entry.kind, name, env)?,
+            let base_url = if entry.kind == Kind::Apple {
+                // Apple names a voice, not an endpoint; a configured URL would
+                // only split the cache for no effect.
+                String::new()
+            } else {
+                match &entry.base_url {
+                    Some(base) => base.clone(),
+                    None => base_for(entry.kind, name, env)?,
+                }
             };
             return Ok(Backend {
                 kind: entry.kind,
@@ -313,13 +326,13 @@ impl Providers {
 
 fn default_key(kind: Kind) -> ApiKey {
     match kind {
-        Kind::Silent => ApiKey::None,
+        Kind::Silent | Kind::Apple => ApiKey::None,
         _ => ApiKey::Env(kind.key_env().iter().map(|name| name.to_string()).collect()),
     }
 }
 
 fn base_for(kind: Kind, name: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String> {
-    if kind == Kind::Silent {
+    if matches!(kind, Kind::Silent | Kind::Apple) {
         return Ok(String::new());
     }
     for candidate in kind.base_env() {
@@ -549,5 +562,35 @@ api_key = "${OPENAI_API_KEY}"
         let backend = providers.resolve_with("cloud", &env_of(&[])).unwrap();
         let error = backend.auth_header_with(&env_of(&[])).unwrap_err();
         assert!(error.to_string().contains("OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn apple_needs_no_key_or_base() {
+        let backend = Providers::default()
+            .resolve_with("apple", &env_of(&[]))
+            .unwrap();
+        assert_eq!(backend.kind, Kind::Apple);
+        assert_eq!(backend.base_url, "");
+        assert_eq!(backend.key, ApiKey::None);
+        assert_eq!(backend.auth_header_with(&env_of(&[])).unwrap(), None);
+        assert!(!Kind::Apple.is_network());
+        assert!(!Kind::Apple.requires_key());
+    }
+
+    #[test]
+    fn an_entry_can_select_apple() {
+        let providers =
+            Providers::from_toml("[providers.studio]\nkind = \"apple\"\n", &env_of(&[])).unwrap();
+        let backend = providers.resolve_with("studio", &env_of(&[])).unwrap();
+        assert_eq!(backend.kind, Kind::Apple);
+        assert_eq!(backend.base_url, "");
+    }
+
+    #[test]
+    fn apple_ignores_a_configured_base_url() {
+        let text = "[providers.studio]\nkind = \"apple\"\nbase_url = \"https://ignored.example\"\n";
+        let providers = Providers::from_toml(text, &env_of(&[])).unwrap();
+        let backend = providers.resolve_with("studio", &env_of(&[])).unwrap();
+        assert_eq!(backend.base_url, "");
     }
 }

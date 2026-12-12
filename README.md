@@ -290,9 +290,10 @@ the cover. A failed card or image request aborts
 `render`; there is no fallback to a missing file. A generated cover lives on
 the show: `image="card"` or `image="auto"` on an `<output>` is a check error.
 
-The PODML standard and XSD do not know these attributes yet. talkmaster accepts
-them; the matching change belongs to the `podml` repository and is still
-pending.
+The PODML standard and XSD define the generated values as an optional renderer
+feature (PODML 1 §5.2.1): `show/artwork` may name `card` or `auto`, with
+`prompt`, `provider`, `model`, and `color`. A renderer that does not support
+them must reject the document with the value named.
 
 ### Bill of materials
 

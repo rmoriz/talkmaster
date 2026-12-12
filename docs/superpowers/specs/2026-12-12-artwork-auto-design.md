@@ -175,6 +175,9 @@ ffmpeg sniffs by content.
   video frame. A video output keeps using `image` or the show artwork.
 - Free-form card layout (logo, fonts, text position). The card is deliberately
   one fixed layout with a colour knob.
-- A PODML schema change in the `podml` repository. talkmaster accepts the
-  attributes; the standard and XSD need the matching change, which is a
-  separate repository and a separate review.
+
+## Standard
+
+The generated values, their attributes, and the optional-feature rule are part
+of PODML 1 since §5.2.1 (`podml` commit `4d2d8e4`); the XSD carries `prompt`,
+`provider`, `model`, and `color`.

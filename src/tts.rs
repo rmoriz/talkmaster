@@ -12,6 +12,7 @@ use crate::model::*;
 
 mod apple;
 pub(crate) mod config;
+mod elevenlabs;
 mod gemini;
 mod openai;
 pub(crate) mod request;
@@ -309,7 +310,7 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         config::Kind::Gemini => {
             gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
-        config::Kind::ElevenLabs => bail!("ElevenLabs ist noch nicht eingebunden"),
+        config::Kind::ElevenLabs => elevenlabs::synthesize(&job.backend, &job.voice, &job.text),
     }
     .with_context(|| format!("Stimme {} · Einheit {}", job.speaker, job.key))?;
     write_wav(&job.file, &pcm)

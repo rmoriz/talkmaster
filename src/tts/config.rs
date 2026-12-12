@@ -14,17 +14,19 @@ pub enum Kind {
     OpenRouter,
     OpenAi,
     Gemini,
+    ElevenLabs,
     OpenAiCompatible,
 }
 
 impl Kind {
     /// Every accepted name, in the order they are documented.
-    const NAMES: [&'static str; 6] = [
+    const NAMES: [&'static str; 7] = [
         "silent",
         "apple",
         "openrouter",
         "openai",
         "gemini",
+        "elevenlabs",
         "openai-compatible",
     ];
 
@@ -35,6 +37,7 @@ impl Kind {
             "openrouter" => Kind::OpenRouter,
             "openai" => Kind::OpenAi,
             "gemini" => Kind::Gemini,
+            "elevenlabs" => Kind::ElevenLabs,
             "openai-compatible" => Kind::OpenAiCompatible,
             _ => return None,
         })
@@ -47,6 +50,7 @@ impl Kind {
             Kind::OpenRouter => "openrouter",
             Kind::OpenAi => "openai",
             Kind::Gemini => "gemini",
+            Kind::ElevenLabs => "elevenlabs",
             Kind::OpenAiCompatible => "openai-compatible",
         }
     }
@@ -58,7 +62,10 @@ impl Kind {
     /// Whether a request needs a credential at all. A compatible endpoint may
     /// run unauthenticated on a private network.
     pub fn requires_key(self) -> bool {
-        matches!(self, Kind::OpenRouter | Kind::OpenAi | Kind::Gemini)
+        matches!(
+            self,
+            Kind::OpenRouter | Kind::OpenAi | Kind::Gemini | Kind::ElevenLabs
+        )
     }
 
     /// Key variables, first set wins.
@@ -69,6 +76,7 @@ impl Kind {
             Kind::OpenRouter => &["OPENROUTER_API_KEY", "TALKMASTER_TTS_API_KEY"],
             Kind::OpenAi => &["OPENAI_API_KEY", "TALKMASTER_TTS_API_KEY"],
             Kind::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY", "TALKMASTER_TTS_API_KEY"],
+            Kind::ElevenLabs => &["ELEVENLABS_API_KEY", "TALKMASTER_TTS_API_KEY"],
             Kind::OpenAiCompatible => &["TALKMASTER_TTS_API_KEY"],
         }
     }
@@ -81,6 +89,7 @@ impl Kind {
             Kind::OpenRouter => &["OPENROUTER_BASE_URL", "TALKMASTER_TTS_ENDPOINT"],
             Kind::OpenAi => &["OPENAI_BASE_URL", "TALKMASTER_TTS_ENDPOINT"],
             Kind::Gemini => &["GEMINI_BASE_URL"],
+            Kind::ElevenLabs => &["ELEVENLABS_BASE_URL"],
             Kind::OpenAiCompatible => &["TALKMASTER_TTS_ENDPOINT"],
         }
     }
@@ -92,6 +101,7 @@ impl Kind {
             Kind::OpenRouter => Some("https://openrouter.ai/api/v1"),
             Kind::OpenAi => Some("https://api.openai.com/v1"),
             Kind::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
+            Kind::ElevenLabs => Some("https://api.elevenlabs.io/v1"),
             Kind::OpenAiCompatible => None,
         }
     }
@@ -99,6 +109,7 @@ impl Kind {
     fn auth_header(self) -> &'static str {
         match self {
             Kind::Gemini => "x-goog-api-key",
+            Kind::ElevenLabs => "xi-api-key",
             _ => "Authorization",
         }
     }
@@ -174,7 +185,7 @@ impl Backend {
             return Ok(None);
         };
         let value = match self.kind {
-            Kind::Gemini => key,
+            Kind::Gemini | Kind::ElevenLabs => key,
             _ => format!("Bearer {key}"),
         };
         Ok(Some((self.kind.auth_header(), value)))
@@ -592,5 +603,57 @@ api_key = "${OPENAI_API_KEY}"
         let providers = Providers::from_toml(text, &env_of(&[])).unwrap();
         let backend = providers.resolve_with("studio", &env_of(&[])).unwrap();
         assert_eq!(backend.base_url, "");
+    }
+
+    #[test]
+    fn elevenlabs_resolves_with_its_key_and_base() {
+        let env = env_of(&[("ELEVENLABS_API_KEY", "xi-key")]);
+        let backend = Providers::default()
+            .resolve_with("elevenlabs", &env)
+            .unwrap();
+        assert_eq!(backend.kind, Kind::ElevenLabs);
+        assert_eq!(backend.base_url, "https://api.elevenlabs.io/v1");
+        assert!(Kind::ElevenLabs.is_network());
+        assert!(Kind::ElevenLabs.requires_key());
+        assert_eq!(
+            backend.auth_header_with(&env).unwrap(),
+            Some(("xi-api-key", "xi-key".to_string()))
+        );
+    }
+
+    #[test]
+    fn elevenlabs_needs_a_key() {
+        let backend = Providers::default()
+            .resolve_with("elevenlabs", &env_of(&[]))
+            .unwrap();
+        let error = backend.auth_header_with(&env_of(&[])).unwrap_err();
+        assert!(error.to_string().contains("ELEVENLABS_API_KEY"), "{error}");
+    }
+
+    #[test]
+    fn elevenlabs_base_env_and_entry_override_the_default() {
+        let env = env_of(&[
+            (
+                "ELEVENLABS_BASE_URL",
+                "https://api.eu.residency.elevenlabs.io/v1/",
+            ),
+            ("ELEVENLABS_API_KEY", "k"),
+        ]);
+        let backend = Providers::default()
+            .resolve_with("elevenlabs", &env)
+            .unwrap();
+        assert_eq!(
+            backend.base_url,
+            "https://api.eu.residency.elevenlabs.io/v1"
+        );
+
+        let providers = Providers::from_toml(
+            "[providers.studio]\nkind = \"elevenlabs\"\nbase_url = \"https://api.us.elevenlabs.io/v1\"\n",
+            &env_of(&[]),
+        )
+        .unwrap();
+        let studio = providers.resolve_with("studio", &env_of(&[])).unwrap();
+        assert_eq!(studio.kind, Kind::ElevenLabs);
+        assert_eq!(studio.base_url, "https://api.us.elevenlabs.io/v1");
     }
 }

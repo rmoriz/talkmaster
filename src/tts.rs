@@ -309,6 +309,7 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         config::Kind::Gemini => {
             gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
+        config::Kind::ElevenLabs => bail!("ElevenLabs ist noch nicht eingebunden"),
     }
     .with_context(|| format!("Stimme {} · Einheit {}", job.speaker, job.key))?;
     write_wav(&job.file, &pcm)

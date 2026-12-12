@@ -11,11 +11,12 @@ use sha2::{Digest, Sha256};
 use crate::log;
 use crate::model::*;
 
+mod config;
+
 pub const TTS_RATE: u32 = 24_000;
 
 pub struct Config {
-    pub endpoint: String,
-    pub api_key: Option<String>,
+    pub providers: config::Providers,
     pub provider: Option<String>,
     pub force: bool,
     pub jobs: usize,
@@ -23,11 +24,9 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
-        Self {
-            endpoint: std::env::var("TALKMASTER_TTS_ENDPOINT")
-                .unwrap_or_else(|_| "https://openrouter.ai/api/v1/audio/speech".to_string()),
-            api_key: std::env::var("OPENROUTER_API_KEY").ok(),
+    pub fn load(root: &Path, config_path: Option<&Path>) -> Result<Self> {
+        Ok(Self {
+            providers: config::Providers::load(root, config_path)?,
             provider: None,
             force: false,
             jobs: std::env::var("TALKMASTER_JOBS")
@@ -35,7 +34,7 @@ impl Config {
                 .and_then(|jobs| jobs.parse().ok())
                 .unwrap_or(4),
             voice_guard: true,
-        }
+        })
     }
 }
 
@@ -51,7 +50,7 @@ struct UnitJob {
     speed: f64,
     pitch: f64,
     lang: String,
-    provider: String,
+    backend: config::Backend,
     cached: bool,
     /// Index of an earlier job with the same key. Duplicates share its file and
     /// must not be fetched twice.
@@ -86,7 +85,7 @@ pub fn synthesize_all(
         collector.jobs.len()
     ));
     let guard = VoiceGuard::new(config.voice_guard);
-    let results = execute(&collector.jobs, workers, config, &guard);
+    let results = execute(&collector.jobs, workers, &guard);
     let mut cursor = 0;
     assign(
         &mut episode.timeline,
@@ -172,10 +171,18 @@ impl Collector<'_> {
             .provider
             .clone()
             .unwrap_or_else(|| voice.provider.clone());
+        let backend = self
+            .config
+            .providers
+            .resolve(&provider)
+            .with_context(|| format!("Stimme {} mit Anbieter {provider}", speech.speaker))?;
         log::trace(&format!(
-            "voice {} · {}/{} · name={} · style={} · speed={} · pitch={} · lang={}",
+            "voice {} · {} ({}) · base={} · key={} · model={} · name={} · style={} · speed={} · pitch={} · lang={}",
             speech.speaker,
             provider,
+            backend.kind.as_str(),
+            backend.base_url,
+            backend.key.describe(),
             voice.model,
             voice.name,
             style.as_deref().unwrap_or("-"),
@@ -187,7 +194,7 @@ impl Collector<'_> {
         for unit in &speech.units {
             let key = unit_key(
                 &unit.text,
-                &provider,
+                &backend,
                 &voice,
                 style.as_deref(),
                 speed,
@@ -220,7 +227,7 @@ impl Collector<'_> {
                 speed,
                 pitch,
                 lang: lang.clone(),
-                provider: provider.clone(),
+                backend: backend.clone(),
                 cached,
                 duplicate_of,
             });
@@ -231,12 +238,7 @@ impl Collector<'_> {
 
 /// Drain the job list from `workers` threads. Cached units are skipped and stay
 /// `None`; everything else records its own outcome.
-fn execute(
-    jobs: &[UnitJob],
-    workers: usize,
-    config: &Config,
-    guard: &VoiceGuard,
-) -> Vec<Mutex<Option<Result<()>>>> {
+fn execute(jobs: &[UnitJob], workers: usize, guard: &VoiceGuard) -> Vec<Mutex<Option<Result<()>>>> {
     let results: Vec<Mutex<Option<Result<()>>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -251,9 +253,9 @@ fn execute(
                         continue;
                     }
                     let outcome = if job.cached {
-                        recheck_cached(job, config, guard)
+                        recheck_cached(job, guard)
                     } else {
-                        synthesize_checked(job, config, guard)
+                        synthesize_checked(job, guard)
                     };
                     if let Ok(mut slot) = results[index].lock() {
                         *slot = Some(outcome);
@@ -265,11 +267,13 @@ fn execute(
     results
 }
 
-fn synthesize_unit(job: &UnitJob, config: &Config) -> Result<()> {
-    let pcm = match job.provider.as_str() {
-        "silent" => silent(&job.text),
-        "openrouter" => openrouter(&job.text, &job.voice, job.style.as_deref(), config)?,
-        other => bail!("unbekannter TTS-Anbieter: {other}"),
+fn synthesize_unit(job: &UnitJob) -> Result<()> {
+    let pcm = match job.backend.kind {
+        config::Kind::Silent => silent(&job.text),
+        config::Kind::OpenRouter => {
+            openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)?
+        }
+        other => bail!("unbekannter TTS-Anbieter: {}", other.as_str()),
     };
     write_wav(&job.file, &pcm)
 }
@@ -281,14 +285,14 @@ fn synthesize_unit(job: &UnitJob, config: &Config) -> Result<()> {
 /// a speaker's turn. Every unit is therefore measured, and an outlier is fetched
 /// again, keeping whichever attempt is closer to what that speaker sounded like
 /// so far.
-fn synthesize_checked(job: &UnitJob, config: &Config, guard: &VoiceGuard) -> Result<()> {
-    synthesize_unit(job, config)?;
-    guard.judge(job, config)
+fn synthesize_checked(job: &UnitJob, guard: &VoiceGuard) -> Result<()> {
+    synthesize_unit(job)?;
+    guard.judge(job)
 }
 
 /// A cached unit is only kept if it still matches its speaker. It was accepted
 /// once, but the speaker's reference may have settled since then.
-fn recheck_cached(job: &UnitJob, config: &Config, guard: &VoiceGuard) -> Result<()> {
+fn recheck_cached(job: &UnitJob, guard: &VoiceGuard) -> Result<()> {
     if !guard.judges(job) || guard.agrees(job) {
         if let Some(pitch) = pitch_of(&job.file) {
             guard.remember(&job.speaker, pitch);
@@ -299,7 +303,7 @@ fn recheck_cached(job: &UnitJob, config: &Config, guard: &VoiceGuard) -> Result<
         "Einheit {} klingt anders, wird neu geholt",
         job.key
     ));
-    synthesize_checked(job, config, guard)
+    synthesize_checked(job, guard)
 }
 
 /// Pitch bookkeeping per speaker. A reference needs a few accepted units before
@@ -325,7 +329,7 @@ impl VoiceGuard {
 
     /// Measurement only makes sense where there is speech to measure.
     fn judges(&self, job: &UnitJob) -> bool {
-        self.enabled && job.provider == "openrouter"
+        self.enabled && job.backend.kind.is_network()
     }
 
     fn reference(&self, speaker: &str) -> Option<f64> {
@@ -364,7 +368,7 @@ impl VoiceGuard {
         }
     }
 
-    fn judge(&self, job: &UnitJob, config: &Config) -> Result<()> {
+    fn judge(&self, job: &UnitJob) -> Result<()> {
         let Some(reference) = self.reference(&job.speaker) else {
             if let Some(pitch) = pitch_of(&job.file) {
                 self.remember(&job.speaker, pitch);
@@ -385,7 +389,7 @@ impl VoiceGuard {
             if best_off <= GUARD_TOLERANCE {
                 break;
             }
-            synthesize_unit(job, config)?;
+            synthesize_unit(job)?;
             let Some(pitch) = pitch_of(&job.file) else {
                 break;
             };
@@ -574,7 +578,7 @@ fn assign(
 
 fn unit_key(
     text: &str,
-    provider: &str,
+    backend: &config::Backend,
     voice: &Voice,
     style: Option<&str>,
     speed: f64,
@@ -584,7 +588,8 @@ fn unit_key(
     let mut hasher = Sha256::new();
     for part in [
         text,
-        provider,
+        backend.kind.as_str(),
+        &backend.base_url,
         &voice.provider,
         &voice.model,
         &voice.name,
@@ -673,11 +678,15 @@ fn to_mix_rate(wav: &[u8]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn openrouter(text: &str, voice: &Voice, style: Option<&str>, config: &Config) -> Result<Vec<u8>> {
-    let key = config
-        .api_key
-        .as_ref()
-        .context("OPENROUTER_API_KEY ist nicht gesetzt")?;
+fn openrouter(
+    text: &str,
+    voice: &Voice,
+    style: Option<&str>,
+    backend: &config::Backend,
+) -> Result<Vec<u8>> {
+    let Some((header, value)) = backend.auth_header()? else {
+        bail!("OpenRouter braucht einen Schlüssel");
+    };
     let prompt_voice = describes_voice_in_input(&voice.model);
     let input = if prompt_voice {
         voice_prompt(text, voice, style)
@@ -700,11 +709,12 @@ fn openrouter(text: &str, voice: &Voice, style: Option<&str>, config: &Config) -
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()?;
+    let endpoint = backend.endpoint(&voice.model);
     let mut last = String::new();
     for attempt in 0..3 {
         let response = client
-            .post(&config.endpoint)
-            .header("Authorization", format!("Bearer {key}"))
+            .post(&endpoint)
+            .header(header, value.clone())
             .header("Content-Type", "application/json")
             .header("User-Agent", "talkmaster/0.1")
             .json(&body)
@@ -899,11 +909,16 @@ mod tests {
 
     #[test]
     fn unit_key_separates_prompt_and_catalog_voices() {
+        let backend = config::Backend {
+            kind: config::Kind::OpenRouter,
+            base_url: "https://openrouter.ai/api/v1".to_string(),
+            key: config::ApiKey::None,
+        };
         let prompt = voice("n");
         let mut catalog = voice("n");
         catalog.model = "google/gemini-3.8-flash-tts".to_string();
-        let prompt_key = unit_key("Hallo.", "openrouter", &prompt, None, 1.0, 0.0, "de");
-        let catalog_key = unit_key("Hallo.", "openrouter", &catalog, None, 1.0, 0.0, "de");
+        let prompt_key = unit_key("Hallo.", &backend, &prompt, None, 1.0, 0.0, "de");
+        let catalog_key = unit_key("Hallo.", &backend, &catalog, None, 1.0, 0.0, "de");
         assert_ne!(prompt_key, catalog_key);
     }
 
@@ -957,8 +972,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let mut episode = document();
         let config = Config {
-            endpoint: String::new(),
-            api_key: None,
+            providers: config::Providers::default(),
             provider: None,
             force: false,
             jobs: 3,
@@ -999,8 +1013,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let mut episode = crate::parse::parse_episode(xml).unwrap();
         let config = Config {
-            endpoint: String::new(),
-            api_key: None,
+            providers: config::Providers::default(),
             provider: None,
             force: false,
             jobs: 2,

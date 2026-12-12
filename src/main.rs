@@ -142,7 +142,7 @@ fn render(
         speech::prepare(&snapshot, speech_block, &root, &mut warnings)
     })?;
 
-    let mut config = tts::Config::from_env();
+    let mut config = tts::Config::load(&root, None)?;
     config.provider = tts;
     config.force = force;
     if let Some(jobs) = jobs {

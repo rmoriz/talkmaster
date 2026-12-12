@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::log;
 use crate::model::*;
 
+mod apple;
 pub(crate) mod config;
 mod gemini;
 mod openai;

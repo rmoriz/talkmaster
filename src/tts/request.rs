@@ -3,9 +3,9 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
-/// POST a JSON body and return the raw response. Rate limits and server-side
-/// failures are retried a few times with growing pauses; every other failure
-/// ends the request right away.
+/// POST a JSON body and return the raw response. Rate limits, server-side
+/// failures, and transport errors are retried a few times with growing pauses;
+/// a rejected request fails right away with the provider's own message.
 pub fn post_json(url: &str, auth: Option<(&'static str, String)>, body: &Value) -> Result<Vec<u8>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))

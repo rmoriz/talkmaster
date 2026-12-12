@@ -913,10 +913,13 @@ mod tests {
             config::Kind::OpenAiCompatible,
             "http://127.0.0.1:9000/v1",
         );
-        let spoken = voice("n");
+        let mut first_voice = voice("n");
+        first_voice.provider = "studio-a".to_string();
+        let mut second_voice = voice("n");
+        second_voice.provider = "studio-b".to_string();
         assert_eq!(
-            unit_key("Hallo.", &first, &spoken, None, 1.0, 0.0, "de"),
-            unit_key("Hallo.", &second, &spoken, None, 1.0, 0.0, "de")
+            unit_key("Hallo.", &first, &first_voice, None, 1.0, 0.0, "de"),
+            unit_key("Hallo.", &second, &second_voice, None, 1.0, 0.0, "de")
         );
     }
 

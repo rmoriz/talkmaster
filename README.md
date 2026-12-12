@@ -159,11 +159,11 @@ api_key = "${OPENAI_API_KEY}"
 ```
 
 `${VAR}` is expanded in `base_url`, `api_key`, and `api_key_env`; `kind` is
-literal. An unset variable named by `api_key_env` fails at load time, while one
-inside `api_key` fails only when a request is made, so a fully cached render
-needs no key. Unknown keys and unknown kinds are errors too, so a typo cannot
-silently fall back to a default. An entry may shadow a built-in name; the file
-wins.
+literal. A `${VAR}` inside `api_key_env` is resolved at load time; the variable
+that `api_key_env` names, like one inside `api_key`, is read only when a request
+is made, so a fully cached render needs no key. Unknown keys and unknown kinds
+are errors too, so a typo cannot silently fall back to a default. An entry may
+shadow a built-in name; the file wins.
 
 Resolution is field by field: the config entry, then the environment for that
 kind, then `TALKMASTER_TTS_ENDPOINT` / `TALKMASTER_TTS_API_KEY`, then the

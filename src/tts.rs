@@ -11,6 +11,7 @@ use crate::log;
 use crate::model::*;
 
 mod config;
+mod gemini;
 mod openai;
 mod request;
 
@@ -277,7 +278,9 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         config::Kind::OpenAi | config::Kind::OpenAiCompatible => {
             openai::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())?
         }
-        other => bail!("unbekannter TTS-Anbieter: {}", other.as_str()),
+        config::Kind::Gemini => {
+            gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())?
+        }
     };
     write_wav(&job.file, &pcm)
 }

@@ -488,7 +488,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
             channels: number(out, "channels")?.unwrap_or(2.0) as u8,
             sample_rate: number(out, "sample-rate")?.map(|v| v as u32),
             chapters: boolean(out, "chapters", true)?,
-            artwork: boolean(out, "artwork", true)?,
+            artwork: artwork_flag(out)?,
             video: video_size(out)?,
             image: optional(out, "image"),
         });
@@ -497,6 +497,19 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
         bail!("<outputs> ist leer");
     }
     Ok(outputs)
+}
+
+/// `artwork` on an output only controls embedding. A generated cover is the
+/// show artwork; accepting `card`/`auto` here would silently embed a file that
+/// does not exist.
+fn artwork_flag(out: roxmltree::Node) -> Result<bool> {
+    match out.attribute("artwork") {
+        Some("card") | Some("auto") => bail!(
+            "<output>/@artwork ist nur true oder false; ein generiertes Cover gehört in <show><artwork src=\"{}\"/></show>",
+            out.attribute("artwork").unwrap_or_default()
+        ),
+        _ => boolean(out, "artwork", true),
+    }
 }
 
 fn mode_opt(value: Option<&str>) -> Result<Option<PrimingMode>> {
@@ -881,6 +894,19 @@ mod tests {
         let episode = parse_episode(&with_video).unwrap();
         assert_eq!(episode.outputs[0].video, Some((1080, 1920)));
         assert_eq!(episode.outputs[0].image.as_deref(), Some("frame.png"));
+    }
+
+    #[test]
+    fn a_generated_cover_belongs_on_the_show_not_the_output() {
+        let broken = DOCUMENT.replace(
+            r#"<output file="out.wav" container="wav" codec="pcm" chapters="false" artwork="false"/>"#,
+            r#"<output file="out.wav" container="wav" codec="pcm" artwork="card"/>"#,
+        );
+        let error = parse_episode(&broken).unwrap_err().to_string();
+        assert!(
+            error.contains("ein generiertes Cover gehört in <show><artwork src=\"card\"/>"),
+            "{error}"
+        );
     }
 
     #[test]

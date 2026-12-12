@@ -1,4 +1,58 @@
+use std::path::Path;
+use std::process::{Command, Stdio};
+
 use anyhow::{Context, Result, bail};
+
+use crate::model::Voice;
+use crate::tts::to_mix_rate;
+
+/// Synthesize one unit through `/usr/bin/say` and return raw 24 kHz mono
+/// little-endian PCM, like every other backend. `say` cannot write to stdout
+/// and needs a file format, so the WAV lands in a temp file beside the cache
+/// file and goes through the shared converter (its `FLLR` chunk rules out a
+/// fixed-offset header strip).
+pub fn synthesize(voice: &Voice, text: &str, cache_file: &Path) -> Result<Vec<u8>> {
+    ensure_macos()?;
+    let temp = cache_file.with_extension("say.wav");
+    let output = run(voice, text, &temp)?;
+    let read = std::fs::read(&temp);
+    let _ = std::fs::remove_file(&temp);
+    if !output.status.success() {
+        bail!(
+            "say für Stimme {} scheiterte: {}",
+            voice.name,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let wav = read.with_context(|| format!("say lieferte kein Audio für Stimme {}", voice.name))?;
+    if wav.is_empty() {
+        bail!("say lieferte kein Audio für Stimme {}", voice.name);
+    }
+    to_mix_rate(&wav)
+}
+
+fn run(voice: &Voice, text: &str, output_path: &Path) -> Result<std::process::Output> {
+    let mut child = Command::new("say")
+        .arg("-v")
+        .arg(&voice.name)
+        .args([
+            "--file-format=WAVE",
+            "--data-format=LEI16@24000",
+            "-f",
+            "-",
+            "-o",
+        ])
+        .arg(output_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("say startet nicht (Apple-Sprachausgabe)")?;
+    let mut stdin = child.stdin.take().context("say stdin fehlt")?;
+    std::io::Write::write_all(&mut stdin, text.as_bytes()).context("say nimmt den Text nicht")?;
+    drop(stdin);
+    child.wait_with_output().context("say endet nicht")
+}
 
 /// Check that every requested voice is installed. An empty request is a no-op
 /// before the platform is consulted, so a fully cached render needs no `say`.
@@ -134,5 +188,75 @@ mod tests {
     fn a_real_request_off_macos_names_the_platform() {
         let error = ensure_voices(&["Anna".to_string()]).unwrap_err();
         assert!(error.to_string().contains("nur unter macOS"), "{error}");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn synthesis_off_macos_is_refused() {
+        let error = synthesize(
+            &voice("Anna"),
+            "Hallo.",
+            std::path::Path::new("/tmp/talkmaster-x.wav"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("nur unter macOS"), "{error}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn say_produces_raw_pcm_for_an_installed_voice() {
+        let Ok(installed) = installed_voices() else {
+            return;
+        };
+        let Some(name) = ["Anna (Premium)", "Anna (Enhanced)", "Anna", "Samantha", "Alex"]
+            .into_iter()
+            .find(|name| installed.iter().any(|voice| voice == name))
+        else {
+            eprintln!("übersprungen: keine Teststimme installiert");
+            return;
+        };
+        if !have_ffmpeg() {
+            eprintln!("übersprungen: kein ffmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("talkmaster-apple-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_file = dir.join("unit.wav");
+        let pcm = synthesize(&voice(name), "Hallo Welt.", &cache_file).unwrap();
+        assert!(!pcm.is_empty());
+        assert!(!pcm.starts_with(b"RIFF"));
+        assert_eq!(pcm.len() % 2, 0);
+        assert!(
+            pcm.len() as f64 / 2.0 / crate::tts::TTS_RATE as f64 > 0.2,
+            "zu kurz: {} bytes",
+            pcm.len()
+        );
+        assert!(
+            !cache_file.with_extension("say.wav").exists(),
+            "temporäre Datei liegt noch herum"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn voice(name: &str) -> crate::model::Voice {
+        crate::model::Voice {
+            id: "v".into(),
+            provider: "apple".into(),
+            model: "-".into(),
+            name: name.into(),
+            style: None,
+            speed: None,
+            pitch: None,
+            lang: None,
+        }
+    }
+
+    fn have_ffmpeg() -> bool {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 }

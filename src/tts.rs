@@ -282,6 +282,7 @@ fn execute(jobs: &[UnitJob], workers: usize, guard: &VoiceGuard) -> Vec<Mutex<Op
 fn synthesize_unit(job: &UnitJob) -> Result<()> {
     let pcm = match job.backend.kind {
         config::Kind::Silent => Ok(silent(&job.text)),
+        config::Kind::Apple => apple::synthesize(&job.voice, &job.text, &job.file),
         config::Kind::OpenRouter => {
             openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)
         }
@@ -1049,5 +1050,33 @@ mod tests {
         assert_eq!(speeches[0].unit_files[0], speeches[1].unit_files[0]);
         assert_eq!(speeches[0].unit_durations[0], speeches[1].unit_durations[0]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apple_units_do_not_share_keys_with_other_kinds() {
+        let apple = backend("apple", config::Kind::Apple, "");
+        let silent = backend("silent", config::Kind::Silent, "");
+        let spoken = voice("Anna");
+        assert_ne!(
+            unit_key("Hallo.", &apple, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hallo.", &silent, &spoken, None, 1.0, 0.0, "de")
+        );
+    }
+
+    #[test]
+    fn different_apple_voices_get_different_keys() {
+        let apple = backend("apple", config::Kind::Apple, "");
+        assert_ne!(
+            unit_key("Hallo.", &apple, &voice("Anna"), None, 1.0, 0.0, "de"),
+            unit_key(
+                "Hallo.",
+                &apple,
+                &voice("Anna (Premium)"),
+                None,
+                1.0,
+                0.0,
+                "de"
+            )
+        );
     }
 }

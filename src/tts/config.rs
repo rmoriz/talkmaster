@@ -368,7 +368,9 @@ mod tests {
 
     #[test]
     fn builtin_openai_resolves_without_reading_the_key() {
-        let backend = Providers::default().resolve_with("openai", &env_of(&[])).unwrap();
+        let backend = Providers::default()
+            .resolve_with("openai", &env_of(&[]))
+            .unwrap();
         assert_eq!(backend.kind, Kind::OpenAi);
         assert_eq!(backend.base_url, "https://api.openai.com/v1");
         assert!(backend.auth_header_with(&env_of(&[])).is_err());
@@ -408,7 +410,9 @@ api_key_env = "LOCAL_KEY"
             "TALKMASTER_TTS_ENDPOINT",
             "https://openrouter.ai/api/v1/audio/speech",
         )]);
-        let backend = Providers::default().resolve_with("openrouter", &env).unwrap();
+        let backend = Providers::default()
+            .resolve_with("openrouter", &env)
+            .unwrap();
         assert_eq!(backend.base_url, "https://openrouter.ai/api/v1");
         assert_eq!(
             backend.endpoint("m"),
@@ -462,7 +466,10 @@ api_key_env = "LOCAL_KEY"
     #[test]
     fn unknown_config_fields_and_kinds_are_rejected() {
         let env = env_of(&[]);
-        assert!(Providers::from_toml("[providers.x]\nkind = \"openai\"\nbaseurl = \"x\"\n", &env).is_err());
+        assert!(
+            Providers::from_toml("[providers.x]\nkind = \"openai\"\nbaseurl = \"x\"\n", &env)
+                .is_err()
+        );
         assert!(Providers::from_toml("[providers.x]\nkind = \"claude\"\n", &env).is_err());
     }
 

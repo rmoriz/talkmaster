@@ -3,7 +3,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -689,9 +688,6 @@ fn openrouter(
     style: Option<&str>,
     backend: &config::Backend,
 ) -> Result<Vec<u8>> {
-    let Some((header, value)) = backend.auth_header()? else {
-        bail!("OpenRouter braucht einen Schlüssel");
-    };
     let prompt_voice = describes_voice_in_input(&voice.model);
     let input = if prompt_voice {
         voice_prompt(text, voice, style)
@@ -711,47 +707,13 @@ fn openrouter(
     if let Some(style) = style.filter(|_| !prompt_voice) {
         body["instructions"] = serde_json::Value::String(style.to_string());
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
     let endpoint = backend.endpoint(&voice.model);
-    let mut last = String::new();
-    for attempt in 0..3 {
-        let response = client
-            .post(&endpoint)
-            .header(header, value.clone())
-            .header("Content-Type", "application/json")
-            .header("User-Agent", "talkmaster/0.1")
-            .json(&body)
-            .send();
-        match response {
-            Ok(response) => {
-                let status = response.status();
-                let bytes = response.bytes().unwrap_or_default();
-                if status.is_success() {
-                    if bytes.is_empty() {
-                        bail!("leere Audio-Antwort");
-                    }
-                    return if prompt_voice {
-                        to_mix_rate(&bytes)
-                    } else {
-                        Ok(bytes.to_vec())
-                    };
-                }
-                last = format!(
-                    "HTTP {}: {}",
-                    status.as_u16(),
-                    String::from_utf8_lossy(&bytes)
-                );
-                if !(status.as_u16() == 429 || status.is_server_error()) {
-                    bail!("{last}");
-                }
-            }
-            Err(error) => last = error.to_string(),
-        }
-        std::thread::sleep(Duration::from_secs(2 * (attempt + 1)));
+    let bytes = request::post_json(&endpoint, backend.auth_header()?, &body)?;
+    if prompt_voice {
+        to_mix_rate(&bytes)
+    } else {
+        Ok(bytes)
     }
-    bail!("Sprachausgabe scheitert: {last}")
 }
 
 fn write_wav(path: &Path, pcm: &[u8]) -> Result<()> {

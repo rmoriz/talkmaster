@@ -77,7 +77,12 @@ mod tests {
 
     #[test]
     fn body_carries_pcm_voice_and_instructions() {
-        let body = body(Kind::OpenAi, &voice("gpt-4o-mini-tts", "marin"), "Hallo.", Some("warm"));
+        let body = body(
+            Kind::OpenAi,
+            &voice("gpt-4o-mini-tts", "marin"),
+            "Hallo.",
+            Some("warm"),
+        );
         assert_eq!(body["model"], "gpt-4o-mini-tts");
         assert_eq!(body["input"], "Hallo.");
         assert_eq!(body["voice"], "marin");
@@ -87,11 +92,26 @@ mod tests {
 
     #[test]
     fn style_is_optional_and_tts1_never_gets_instructions() {
-        let no_style = body(Kind::OpenAi, &voice("gpt-4o-mini-tts", "marin"), "Hallo.", None);
+        let no_style = body(
+            Kind::OpenAi,
+            &voice("gpt-4o-mini-tts", "marin"),
+            "Hallo.",
+            None,
+        );
         assert!(no_style.get("instructions").is_none());
-        let tts1 = body(Kind::OpenAi, &voice("tts-1", "alloy"), "Hallo.", Some("warm"));
+        let tts1 = body(
+            Kind::OpenAi,
+            &voice("tts-1", "alloy"),
+            "Hallo.",
+            Some("warm"),
+        );
         assert!(tts1.get("instructions").is_none());
-        let compatible = body(Kind::OpenAiCompatible, &voice("tts-1", "alloy"), "Hallo.", Some("warm"));
+        let compatible = body(
+            Kind::OpenAiCompatible,
+            &voice("tts-1", "alloy"),
+            "Hallo.",
+            Some("warm"),
+        );
         assert_eq!(compatible["instructions"], "warm");
     }
 

@@ -212,6 +212,8 @@ Implement exactly the interfaces above. Details the tests do not pin:
 - `Providers::from_toml` uses `serde` with `deny_unknown_fields` on the file and entry structs; `kind` is a string parsed through `Kind::parse`, with the valid names in the error.
 - `Providers::load`: explicit path, else `TALKMASTER_CONFIG`, else `{root}/talkmaster.toml`; a missing default file yields an empty registry, a missing explicit file is an error.
 - TOML errors include the file path: `konfiguration {path}: {source}`.
+- Derive `Default` for `Providers`, `PartialEq`/`Eq` for `Kind` and `ApiKey`, and `Debug` for `Backend`; the tests rely on them.
+- A missing required base URL errors with a message that names the provider and `TALKMASTER_TTS_ENDPOINT`, for example `für {name} fehlt base_url; setze TALKMASTER_TTS_ENDPOINT oder einen Eintrag in talkmaster.toml`.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -554,7 +556,7 @@ Replace the current Providers subsection with:
 - A sentence that there is no Anthropic backend because the Claude API has no speech endpoint.
 - The OpenAI deprecation note with the 2027-01-06 date and the fact that compatible servers are unaffected.
 - Update Requirements: list the keys instead of only `OPENROUTER_API_KEY`.
-- Update "How it works" to list `src/tts/config.rs`, `request.rs`, `openai.rs`, `gemini.rs`, `openrouter.rs`.
+- Update "How it works" to list `src/tts/config.rs`, `request.rs`, `openai.rs`, and `gemini.rs`; OpenRouter stays inside `src/tts.rs`.
 
 - [ ] **Step 4: Run the documented checks**
 

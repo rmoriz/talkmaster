@@ -1,7 +1,7 @@
 # Rolling binary releases
 
 Date: 2026-12-13
-Status: proposed
+Status: revised 2026-12-13 — see "Revision: the tag is the anchor"
 
 ## Intent
 
@@ -104,8 +104,48 @@ checksum command. If `gh release view latest` succeeds, `gh release upload
 latest dist/* --clobber`; otherwise `gh release create latest --target
 "$GITHUB_SHA" --title "Latest build" --notes-file notes.md`. In both cases
 update the notes and mark it latest (`gh release edit latest --notes-file
-notes.md --latest`). The `latest` tag stays where it was first created; the
-body names the commit the current assets came from.
+notes.md --latest`). Every `gh release` call addresses the release by tag name,
+so the tag has to exist before the first of them — see the revision below.
+
+### Revision: the tag is the anchor
+
+The release broke in the way the anti-goal predicted: it existed as a draft
+with no tag (`…/releases/tag/untagged-65ad…`), so `releases/latest`,
+`releases/tags/latest` and `releases/latest/download/…` all answered 404, even
+for the owner's API token. `gh release view latest` resolves the release
+**through** the tag, so it also failed — the next run would have taken the
+create branch and produced a second release with its own tag, leaving the draft
+and its assets stranded.
+
+The cause is that the tag was treated as a by-product ("stays where it was
+first created") while every later call depends on it. The fix makes the tag the
+first thing every run establishes:
+
+1. New first step of `publish`, before the notes and the release calls: point
+   `refs/tags/latest` at `$GITHUB_SHA` — `PATCH /repos/{owner}/{repo}/git/refs/tags/latest`
+   with `force: true`, and `POST /repos/{owner}/{repo}/git/refs` when the
+   `PATCH` answers 404. Both through `gh api`, so it needs nothing but the
+   `contents: write` the job already has.
+2. Everything after it stays as designed: `view` → create on miss → `upload
+   --clobber` → `edit --notes-file --latest --draft=false --prerelease=false`.
+   With the tag guaranteed, `view` can only miss on a repository that never had
+   a release, so the create branch stops being a duplicate factory.
+3. A draft that is already stranded is not repaired by code: the orphan
+   `untagged-65ad…` release is deleted once, by hand, with the repository
+   owner's approval.
+
+The moving tag is deliberate and costs nothing: the release body already names
+the commit, and the unchangeable per-commit channel is the container image's
+`sha-<commit>` tag, not the release. Re-pointing a tag is not recorded by
+GitHub, so the release notes remain the only place the built commit is
+readable.
+
+### Verification of the revision
+
+After one green run: `gh release view latest` prints a published release;
+`curl -fsL …/releases/latest/download/SHA256SUMS` succeeds without a token;
+`gh api repos/{owner}/{repo}/releases --jq 'length'` is still 1; and
+`git ls-remote --tags origin latest` names the pushed `main` commit.
 
 ### Documentation
 

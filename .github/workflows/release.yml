@@ -97,6 +97,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: anchor tag
+        run: |
+          if ! gh api --method PATCH "repos/{owner}/{repo}/git/refs/tags/latest" \
+               -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1; then
+            gh api --method POST "repos/{owner}/{repo}/git/refs" \
+              -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          gh api "repos/{owner}/{repo}/git/refs/tags/latest" --jq '.object.sha'
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -142,7 +150,7 @@ jobs:
       - name: publish
         run: |
           if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "Latest build" --notes-file notes.md
+            gh release create latest --verify-tag --title "Latest build" --notes-file notes.md
           fi
           gh release edit latest --draft=false --prerelease=false
           gh release upload latest dist/talkmaster-* dist/SHA256SUMS --clobber

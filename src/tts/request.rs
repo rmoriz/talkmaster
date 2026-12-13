@@ -153,10 +153,12 @@ fn retryable(status: u16) -> bool {
 /// otherwise. The status stays in front either way, so a rejected request and
 /// an exhausted retry read the same.
 pub fn describe_error(status: u16, body: &[u8]) -> String {
-    if let Ok(json) = serde_json::from_slice::<Value>(body)
-        && let Some(message) = json.pointer("/error/message").and_then(Value::as_str)
-    {
-        return format!("HTTP {status}: {message}");
+    if let Ok(json) = serde_json::from_slice::<Value>(body) {
+        for pointer in ["/error/message", "/detail/message", "/detail", "/detail/0/msg"] {
+            if let Some(message) = json.pointer(pointer).and_then(Value::as_str) {
+                return format!("HTTP {status}: {message}");
+            }
+        }
     }
     format!("HTTP {status}: {}", String::from_utf8_lossy(body))
 }
@@ -172,6 +174,23 @@ mod tests {
         assert!(described.starts_with("HTTP 404: "), "{described}");
         assert!(described.contains("model not found"));
         assert!(describe_error(500, b"boom").contains("boom"));
+    }
+
+    #[test]
+    fn elevenlabs_errors_are_unwrapped() {
+        let nested = br#"{"detail":{"status":"invalid_request","message":"voice_id not found"}}"#;
+        assert_eq!(
+            describe_error(404, nested),
+            "HTTP 404: voice_id not found"
+        );
+
+        let plain = br#"{"detail":"invalid api key"}"#;
+        assert_eq!(describe_error(401, plain), "HTTP 401: invalid api key");
+
+        // A wrong model or an over-long unit is a 422 whose detail is a list.
+        let listed =
+            br#"{"detail":[{"loc":["body","model_id"],"msg":"model not found","type":"value_error"}]}"#;
+        assert_eq!(describe_error(422, listed), "HTTP 422: model not found");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::model::*;
 
 mod apple;
 pub(crate) mod config;
+mod elevenlabs;
 mod gemini;
 mod openai;
 pub(crate) mod request;
@@ -309,6 +310,7 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         config::Kind::Gemini => {
             gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
+        config::Kind::ElevenLabs => elevenlabs::synthesize(&job.backend, &job.voice, &job.text),
     }
     .with_context(|| format!("Stimme {} · Einheit {}", job.speaker, job.key))?;
     write_wav(&job.file, &pcm)
@@ -621,6 +623,13 @@ fn unit_key(
     pitch: f64,
     lang: &str,
 ) -> String {
+    // ElevenLabs never receives style or lang, so editing an ignored attribute
+    // must not re-bill the whole document.
+    let (style, lang) = if backend.kind == config::Kind::ElevenLabs {
+        ("", "")
+    } else {
+        (style.unwrap_or(""), lang)
+    };
     let mut hasher = Sha256::new();
     for part in [
         text,
@@ -628,7 +637,7 @@ fn unit_key(
         &backend.base_url,
         &voice.model,
         &voice.name,
-        style.unwrap_or(""),
+        style,
         lang,
         if describes_voice_in_input(&voice.model) {
             "prompt-wav"
@@ -1093,6 +1102,28 @@ mod tests {
                 1.0,
                 0.0,
                 "de"
+            )
+        );
+    }
+
+    #[test]
+    fn elevenlabs_keys_ignore_style_and_language() {
+        let eleven = backend(
+            "elevenlabs",
+            config::Kind::ElevenLabs,
+            "https://api.elevenlabs.io/v1",
+        );
+        let spoken = voice("JBFqnCBsd6RMkjVDRZzb");
+        assert_eq!(
+            unit_key("Hallo.", &eleven, &spoken, None, 1.0, 0.0, "de"),
+            unit_key(
+                "Hallo.",
+                &eleven,
+                &spoken,
+                Some("flüsternd"),
+                1.0,
+                0.0,
+                "en"
             )
         );
     }

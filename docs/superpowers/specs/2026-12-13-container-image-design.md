@@ -29,7 +29,8 @@ The image reuses the release binaries instead of compiling Rust again.
 6. The image runs as uid 1000, `WORKDIR /work`, `ENTRYPOINT ["talkmaster"]`,
    and carries `LICENSE`, Debian's ffmpeg, CA certificates, and
    `fonts-dejavu-core`.
-7. Release notes and README show the `docker run` line and list arm64.
+7. The README shows the `docker run` line, lists arm64, and documents the manual
+   package-visibility and cleanup-access steps.
 8. After promotion, untagged package versions older than seven days are
    deleted; `latest` and the images it references are never touched.
 
@@ -75,6 +76,9 @@ The image reuses the release binaries instead of compiling Rust again.
   says so.
 - `ffmpeg` on Debian ships `/usr/bin/ffprobe`; `fonts-dejavu-core` provides the
   card font.
+- The image build disables buildx provenance (`--provenance=false`); publishing
+  attestations is a non-goal, and without the flag the index carries
+  `unknown/unknown` entries that confuse `docker manifest inspect`.
 - No image build cache; packaging is fast because nothing compiles.
 
 ## Approach
@@ -151,7 +155,8 @@ the version it needs. An empty result is a failure too.
 README: arm64 archive, a `## Container` subsection with the two tags, the
 `docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY … ghcr.io/rmoriz/talkmaster
 render episode.xml` shape, the public-package caveat, and that ffmpeg and the
-font are included. Release notes: one container line with the image name.
+font are included. The release body stays about the archives; the image is
+documented where it cannot contradict a failed sibling job.
 
 ## Verification
 

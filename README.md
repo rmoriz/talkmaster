@@ -37,6 +37,7 @@ Every green CI run on `main` refreshes
 with prebuilt binaries:
 
 - `talkmaster-linux-x86_64.tar.gz` — Ubuntu 26.04 or later
+- `talkmaster-linux-aarch64.tar.gz` — Ubuntu 26.04 or later, arm64
 - `talkmaster-macos-aarch64.tar.gz` — Apple silicon
 - `talkmaster-macos-x86_64.tar.gz` — Intel Macs (unsigned; Gatekeeper may block
   a browser download)
@@ -45,6 +46,24 @@ with prebuilt binaries:
 `ffmpeg` and `ffprobe` are still required at runtime. The archives are rebuilt
 in place, so the release body names the commit they came from; `SHA256SUMS`
 ships beside them.
+
+## Container
+
+Multi-arch images for `linux/amd64` and `linux/arm64` live at
+`ghcr.io/rmoriz/talkmaster`. They carry `ffmpeg`, `ffprobe`, and the card font,
+and run as uid 1000 with `/work` as the working directory:
+
+```sh
+docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY \
+  ghcr.io/rmoriz/talkmaster:latest render episode.xml
+```
+
+`latest` moves only after both architectures pass a smoke test. A
+`sha-<commit>` tag names one build, but it is published before that test runs —
+prefer `latest`, or a `sha` tag from a green run. Untagged versions older than
+seven days are pruned after each release. The package is private on first
+publish: make it public in the package settings, and grant the repository Admin
+under "Manage Actions access" so the cleanup can delete versions.
 
 ## Usage
 

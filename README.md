@@ -39,13 +39,50 @@ with prebuilt binaries:
 - `talkmaster-linux-x86_64.tar.gz` — Ubuntu 26.04 or later
 - `talkmaster-linux-aarch64.tar.gz` — Ubuntu 26.04 or later, arm64
 - `talkmaster-macos-aarch64.tar.gz` — Apple silicon
-- `talkmaster-macos-x86_64.tar.gz` — Intel Macs (unsigned; Gatekeeper may block
-  a browser download)
+- `talkmaster-macos-x86_64.tar.gz` — Intel Macs
 - `talkmaster-windows-x86_64.zip`
 
 `ffmpeg` and `ffprobe` are still required at runtime. The archives are rebuilt
 in place, so the release body names the commit they came from; `SHA256SUMS`
 ships beside them.
+
+### macOS: download with curl or wget, not with a browser
+
+The macOS binaries are not signed with an Apple Developer ID and not notarized;
+changing that needs a paid Apple Developer account. The binaries run fine as
+they are — but only while macOS does not look at them. A browser download sets
+the `com.apple.quarantine` attribute on the archive, the unpacker passes it on
+to the extracted `talkmaster`, and Gatekeeper then refuses the unsigned program:
+it is killed before it prints anything, and the dialog talks about Apple not
+being able to verify the app or check it for malware. This is not a damaged
+build, and it does not depend on which Mac or which version of macOS.
+
+Fetch the archive from a shell instead. Neither `curl` nor `wget` sets the
+attribute, and `tar` does not inherit it, so the binary starts without a
+prompt:
+
+```sh
+$ base=https://github.com/rmoriz/talkmaster/releases/latest/download
+$ name=talkmaster-macos-aarch64            # or talkmaster-macos-x86_64
+$ curl -fLO "$base/$name.tar.gz"
+$ curl -fLO "$base/SHA256SUMS"
+$ shasum -a 256 -c SHA256SUMS --ignore-missing
+$ mkdir -p "$name" && tar -xzf "$name.tar.gz" -C "$name"
+$ ./$name/talkmaster --version
+```
+
+If the archive already arrived through a browser, drop the attribute instead of
+downloading again — the file is the same:
+
+```sh
+$ xattr -d com.apple.quarantine talkmaster
+```
+
+What the binary is, is visible in either case: `codesign -dv talkmaster` reports
+`flags=0x20002(adhoc,linker-signed)` and no team identifier, and
+`spctl -a -vvv -t exec talkmaster` rejects it. The signature is the one the
+linker applies on Apple silicon so the kernel loads the file at all; it says
+nothing about who built it.
 
 ## Container
 

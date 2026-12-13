@@ -145,9 +145,8 @@ pointing at the previous verified image.
 
 After promotion, `dataaxiom/ghcr-cleanup-action@v1` deletes untagged versions
 older than seven days (`delete-untagged`, `older-than: 7 days`,
-`exclude-tags: latest`, `validate: true`). A `workflow_dispatch` boolean
-`cleanup_dry_run` is forwarded as `dry-run`, so the first cleanup can be
-rehearsed without deleting. Tagged `sha-*` versions are deliberately kept.
+`exclude-tags: latest`, `validate: true`). Tagged `sha-*` versions are
+deliberately kept.
 
 ### Dockerfile
 
@@ -184,10 +183,9 @@ documented where it cannot contradict a failed sibling job.
 Static: `actionlint` on the workflow; `docker buildx build --help` for the flags
 used. Local: build the image from stub binaries for one platform and record
 `docker image inspect --format '{{.Size}}'` in the README, plus run `ffmpeg
--version` and the two encoder greps inside it. Runtime: first a manual dispatch
-with `cleanup_dry_run` on, then one with it off; then `docker run` on both
-platforms and `docker manifest inspect ghcr.io/rmoriz/talkmaster:latest` for the
-two entries. The suite is unchanged.
+-version` and the two encoder greps inside it. Runtime: a manual dispatch, then
+`docker run` on both platforms and `docker manifest inspect
+ghcr.io/rmoriz/talkmaster:latest` for the two entries. The suite is unchanged.
 
 ## Left to the builder
 
@@ -210,8 +208,7 @@ two entries. The suite is unchanged.
 - ghcr packages default to private; a release is only useful once made public.
 - `setup-qemu` makes the arm64 smoke run slow (minutes), acceptable per push.
 - `sha-*` tags grow without bound until someone prunes them.
-- The cleanup action is third-party; it deletes package versions and cannot be
-  dry-run on a push. The manual dry-run dispatch and `exclude-tags: latest`
-  limit the blast radius.
+- The cleanup action is third-party; it deletes package versions. The seven-day
+  age floor and `exclude-tags: latest` limit the blast radius.
 - Public packages downloaded more than 5,000 times cannot be deleted by GitHub
   policy; cleanup then reports them but cannot remove them.

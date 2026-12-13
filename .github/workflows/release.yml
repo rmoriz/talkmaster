@@ -53,6 +53,9 @@ jobs:
           targets: ${{ matrix.target }}
       - name: build
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: rosetta
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: sudo softwareupdate --install-rosetta --agree-to-license
       - name: smoke
         shell: bash
         run: |
@@ -83,6 +86,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -97,6 +101,9 @@ jobs:
       - name: checksums
         run: |
           cd dist
+          for name in linux-x86_64 macos-aarch64 macos-x86_64 windows-x86_64; do
+            ls "talkmaster-$name".* >/dev/null 2>&1 || { echo "fehlt: talkmaster-$name"; exit 1; }
+          done
           sha256sum talkmaster-* > SHA256SUMS
           cat SHA256SUMS
       - name: notes
@@ -133,5 +140,5 @@ jobs:
           if ! gh release view latest >/dev/null 2>&1; then
             gh release create latest --title "Latest build" --notes-file notes.md
           fi
-          gh release upload latest dist/* --clobber
+          gh release upload latest dist/talkmaster-* dist/SHA256SUMS --clobber
           gh release edit latest --notes-file notes.md --latest

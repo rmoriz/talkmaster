@@ -5,8 +5,10 @@ an XML episode description into audio files, speech, chapter marks, and
 advertising positions.
 
 `talkmaster` is deliberately generic. It knows nothing about a particular show,
-a particular voice vendor, or a particular feed. Everything it needs is in the
-PODML document and its sibling assets.
+a particular voice vendor, or a particular feed. Everything it needs about the
+episode — voices, text, timing, assets, credits — is in the PODML document and
+its sibling assets. The renderer itself needs `ffmpeg` and `ffprobe` in `PATH`,
+plus the credentials and the font listed under [Requirements](#requirements).
 
 ## Status
 
@@ -25,6 +27,8 @@ pipeline runs end to end, but a few semantics are still stubs — see
   Not needed for `--tts silent`, `src="card"`, `check`, an
   `openai-compatible` server that takes no key, or the macOS-only `apple`
   provider.
+- A system font for `src="card"` covers, or `TALKMASTER_CARD_FONT` pointing at
+  one.
 
 ## Usage
 

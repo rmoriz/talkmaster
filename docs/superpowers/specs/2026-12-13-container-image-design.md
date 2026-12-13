@@ -69,8 +69,8 @@ The image reuses the release binaries instead of compiling Rust again.
   above 2.41.
 - `ubuntu-26.04-arm` is a current hosted label (pending in actionlint's list,
   added to `actionlint.yaml`).
-- New actions are the official Docker ones: `setup-qemu-action@v3`,
-  `setup-buildx-action@v3`, `login-action@v3`, plus
+- New actions are the official Docker ones: `setup-qemu-action@v4`,
+  `setup-buildx-action@v4`, `login-action@v4`, plus
   `dataaxiom/ghcr-cleanup-action@v1` for pruning. The cleanup action walks
   multi-arch indices, so deleting an untagged parent takes its platform
   children and never orphans `latest`.

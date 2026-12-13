@@ -201,7 +201,7 @@ mod tests {
     fn generated_covers_are_reported_with_their_variant() {
         let auto = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
-            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare"/>"#,
+            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare" provider="openai"/>"#,
         );
         let entries = build(&parse_episode(&auto).unwrap(), &Providers::default());
         let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();

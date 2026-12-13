@@ -281,9 +281,11 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
                 if model.is_empty() {
                     bail!("artwork src=\"auto\" needs a model");
                 }
-                if let Some(provider) = &show.artwork_provider {
-                    crate::image::check_provider(providers, provider.trim())?;
+                let provider = show.artwork_provider.as_deref().unwrap_or("").trim();
+                if provider.is_empty() {
+                    bail!("artwork src=\"auto\" needs a provider");
                 }
+                crate::image::check_provider(providers, provider)?;
             }
             None => {
                 if show.artwork_prompt.is_some()
@@ -470,7 +472,7 @@ mod tests {
     fn generated_covers_satisfy_the_video_rule_without_a_file() {
         for artwork in [
             r#"<artwork src="card"/>"#,
-            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare"/>"#,
+            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare" provider="openai"/>"#,
         ] {
             let document = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
             validate(
@@ -496,6 +498,22 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("needs a model"), "{error}");
+    }
+
+    #[test]
+    fn auto_needs_a_provider_as_well() {
+        let broken = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r#"<artwork src="auto" prompt="x" model="m"/>"#,
+        );
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("needs a provider"), "{error}");
     }
 
     #[test]

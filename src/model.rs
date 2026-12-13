@@ -41,7 +41,7 @@ pub struct Show {
     pub artwork_source: Option<String>,
     /// AI prompt for `src="auto"`; unused for a file or a card.
     pub artwork_prompt: Option<String>,
-    /// Provider override for `src="auto"`; default `openai`.
+    /// Provider for `src="auto"`; required alongside `model`.
     pub artwork_provider: Option<String>,
     /// Image model for `src="auto"`; required, because names change often.
     pub artwork_model: Option<String>,

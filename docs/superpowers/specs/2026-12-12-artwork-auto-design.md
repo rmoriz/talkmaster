@@ -22,9 +22,9 @@ There are two variants:
 - **`prompt` is required for `auto` and rejected for `card`.** Deriving an AI
   prompt from the show name produces arbitrary covers; the author writes it.
   A card needs no prompt.
-- **`prompt` and `model` are required for `auto`.** There is no default model:
-  image model names change too often to pin one. `provider` is optional and
-  defaults to `openai`.
+- **`prompt`, `provider`, and `model` are required for `auto`.** There is no
+  hidden default for either the service or the model; both names belong to the
+  document, and model names change too often to pin one.
 - **Supported kinds for `auto`:** `openai`, `openai-compatible`, `gemini`, and
   `openrouter`. `silent` cannot generate images and is a `check` error.
   Anthropic has no image API.

@@ -14,7 +14,7 @@ use crate::tts;
 use crate::tts::config::{Backend, Kind};
 use crate::tts::request;
 
-use super::{DEFAULT_PROVIDER, check_kind, key};
+use super::{check_kind, key};
 
 const GEMINI_REVISION: &str = "2026-05-20";
 /// Bumped when a request or response shape changes, so stale covers are not
@@ -38,7 +38,7 @@ pub(super) fn generate(
         .as_deref()
         .map(str::trim)
         .filter(|provider| !provider.is_empty())
-        .unwrap_or(DEFAULT_PROVIDER);
+        .context("artwork src=\"auto\" needs a provider")?;
     let backend = config.providers.resolve(provider)?;
     check_kind(backend.kind, &backend.name)?;
     let model = show

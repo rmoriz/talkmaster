@@ -16,8 +16,6 @@ use crate::model::{Artwork, Episode, Show};
 use crate::tts;
 use crate::tts::config::{Kind, Providers};
 
-pub const DEFAULT_PROVIDER: &str = "openai";
-
 /// Produce the cover the document asks for and store its path in
 /// `episode.show.artwork`. A file-backed artwork, or none at all, is left alone.
 pub fn generate(
@@ -149,6 +147,7 @@ mod tests {
         let mut episode = episode("auto");
         episode.show.artwork_prompt = Some(prompt.to_string());
         episode.show.artwork_model = Some("gpt-image-2.5-flare".to_string());
+        episode.show.artwork_provider = Some("openai".to_string());
         episode
     }
 

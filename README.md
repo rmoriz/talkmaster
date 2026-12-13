@@ -331,9 +331,9 @@ SFNS), DejaVuSans/LiberationSans on Linux, or `C:\Windows\Fonts\arial.ttf`.
 collections); when no readable font exists, `check` fails and names that
 variable. ffmpeg only encodes the finished frame to PNG.
 
-`src="auto"` sends a prompt to an image model. `prompt` and `model` are
-required; there is no default model, because image model names change too
-often. `provider` defaults to `openai` and accepts `openai`,
+`src="auto"` sends a prompt to an image model. `prompt`, `provider`, and
+`model` are required; there are no hidden defaults, because image model names
+change too often. `provider` accepts `openai`,
 `openai-compatible`, `gemini`, or `openrouter`; `silent` cannot generate
 images, and `check` resolves names through `talkmaster.toml` (a valid alias or
 shadowed built-in) and rejects unknown providers. Credentials come from the

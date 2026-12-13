@@ -26,6 +26,22 @@ pipeline runs end to end, but a few semantics are still stubs — see
   `openai-compatible` server that takes no key, or the macOS-only `apple`
   provider.
 
+## Binaries
+
+Every green CI run on `main` refreshes
+[the latest release](https://github.com/rmoriz/talkmaster/releases/latest)
+with prebuilt binaries:
+
+- `talkmaster-linux-x86_64.tar.gz` — Ubuntu 26.04 or later
+- `talkmaster-macos-aarch64.tar.gz` — Apple silicon
+- `talkmaster-macos-x86_64.tar.gz` — Intel Macs (unsigned; Gatekeeper may block
+  a browser download)
+- `talkmaster-windows-x86_64.zip`
+
+`ffmpeg` and `ffprobe` are still required at runtime. The archives are rebuilt
+in place, so the release body names the commit they came from; `SHA256SUMS`
+ships beside them.
+
 ## Usage
 
 ```sh

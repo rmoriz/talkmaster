@@ -101,38 +101,59 @@ Download all artifacts with `merge-multiple: true` into `dist/`. Generate
 `SHA256SUMS` with `sha256sum` over the packages. Render `notes.md` with the
 commit SHA, run URL, date, supported platforms, the ffmpeg requirement, and the
 checksum command. If `gh release view latest` succeeds, `gh release upload
-latest dist/* --clobber`; otherwise `gh release create latest --target
-"$GITHUB_SHA" --title "Latest build" --notes-file notes.md`. In both cases
-update the notes and mark it latest (`gh release edit latest --notes-file
-notes.md --latest`). Every `gh release` call addresses the release by tag name,
-so the tag has to exist before the first of them — see the revision below.
+latest dist/* --clobber`; otherwise `gh release create latest --verify-tag
+--title "Latest build" --notes-file notes.md`. In both cases update the notes
+and mark it latest (`gh release edit latest --notes-file notes.md --latest`).
+Every `gh release` call addresses the release by tag name, so the tag has to
+exist before the first of them — see the revision below.
 
 ### Revision: the tag is the anchor
 
-The release broke in the way the anti-goal predicted: it existed as a draft
-with no tag (`…/releases/tag/untagged-65ad…`), so `releases/latest`,
-`releases/tags/latest` and `releases/latest/download/…` all answered 404, even
-for the owner's API token. `gh release view latest` resolves the release
-**through** the tag, so it also failed — the next run would have taken the
-create branch and produced a second release with its own tag, leaving the draft
-and its assets stranded.
+The release broke in the way the anti-goal predicted, though not in the way the
+first reading of it assumed: it existed as a draft whose pending tag was
+`latest` but whose tag ref did not (`…/releases/tag/untagged-65ad…`). The public
+URLs — `releases/latest`, `releases/tags/latest`, `releases/latest/download/…` —
+and any unauthenticated API call answered 404, so the binaries were unreachable
+for everyone but the owner.
 
-The cause is that the tag was treated as a by-product ("stays where it was
-first created") while every later call depends on it. The fix makes the tag the
-first thing every run establishes:
+`gh release view` was not the broken part. `shared.FetchRelease` runs two
+lookups in parallel — REST by tag and GraphQL for a draft by its *pending* tag —
+and returns whichever finds something, so `view` found the draft and the next
+green run published it in place (`gh release edit latest --draft=false`). No
+duplicate release was ever created; `gh release create` did not run in that run,
+which the job log proves: `create` and `edit` each print the release URL
+unconditionally, and the log holds exactly two of them, one per `edit`.
+
+So the damage was unreachability plus a create path nobody had exercised, not
+data loss. The cause is still the tag: it was treated as a by-product ("stays
+where it was first created") while the public alias and every readable claim
+depend on it. The fix makes the tag the first thing every run establishes:
 
 1. New first step of `publish`, before the notes and the release calls: point
    `refs/tags/latest` at `$GITHUB_SHA` — `PATCH /repos/{owner}/{repo}/git/refs/tags/latest`
-   with `force: true`, and `POST /repos/{owner}/{repo}/git/refs` when the
-   `PATCH` answers 404. Both through `gh api`, so it needs nothing but the
-   `contents: write` the job already has.
-2. Everything after it stays as designed: `view` → create on miss → `upload
+   with `force: true`, and `POST /repos/{owner}/{repo}/git/refs` when the tag
+   does not exist (the `PATCH` answers 422 "Reference does not exist" in that
+   case; the fallback is unconditional on a non-zero exit, so the distinction
+   only matters to whoever reads the failure). Both through `gh api`, so it
+   needs nothing but the `contents: write` the job already has.
+2. The step then **asserts** that the tag names `$GITHUB_SHA` and fails
+   otherwise. Printing the sha would leave the invariant to somebody reading the
+   run log.
+3. Everything after it stays as designed: `view` → create on miss → `upload
    --clobber` → `edit --notes-file --latest --draft=false --prerelease=false`.
-   With the tag guaranteed, `view` can only miss on a repository that never had
-   a release, so the create branch stops being a duplicate factory.
-3. A draft that is already stranded is not repaired by code: the orphan
-   `untagged-65ad…` release is deleted once, by hand, with the repository
-   owner's approval.
+   `create` now runs with `--verify-tag`, so a missing tag is an error instead
+   of a release that invents its own. That branch remains **unexercised**: this
+   repository always has a release for `view` to find, so only a fresh
+   repository reaches it.
+4. A new final `verify` step asks GitHub what it holds: the tag still names
+   `$GITHUB_SHA`, the release resolved for `latest` is published with six
+   assets, and `releases/latest/download/SHA256SUMS` downloads without a token.
+   The tag moves before the assets are uploaded, so a publish that fails midway
+   leaves the tag ahead of the release; this step turns that into a red run
+   instead of a silent mismatch, and is the repair trigger — the next green run
+   moves both.
+5. A draft that is already stranded needs no repair of its own: `view` finds it
+   by its pending tag and the next run publishes it where it lies.
 
 The moving tag is deliberate and costs nothing: the release body already names
 the commit, and the unchangeable per-commit channel is the container image's
@@ -140,12 +161,21 @@ the commit, and the unchangeable per-commit channel is the container image's
 GitHub, so the release notes remain the only place the built commit is
 readable.
 
+`created_at` on a release is not the time the release row was created: GitHub
+reports the date of the tag object the release points at (for an annotated tag
+its `tagger.date`). It therefore cannot be used to date an edit or a publish;
+`published_at` and the job log are the evidence.
+
 ### Verification of the revision
 
-After one green run: `gh release view latest` prints a published release;
-`curl -fsL …/releases/latest/download/SHA256SUMS` succeeds without a token;
-`gh api repos/{owner}/{repo}/releases --jq 'length'` is still 1; and
-`git ls-remote --tags origin latest` names the pushed `main` commit.
+After one green run: `gh api repos/{owner}/{repo}/releases/tags/latest` names a
+published release; `curl -fsL …/releases/latest/download/SHA256SUMS` succeeds
+without a token; `gh api repos/{owner}/{repo}/releases --jq 'length'` is still 1;
+and `gh api repos/{owner}/{repo}/git/refs/tags/latest --jq .object.sha` names
+the pushed `main` commit. (`git ls-remote --tags origin latest` would ask
+Forgejo, which is not where the release lives.) The workflow's own `verify`
+step checks the tag, the published release and the anonymous download on every
+run.
 
 ### Documentation
 
@@ -174,7 +204,7 @@ dispatch must replace the same release, not create a new one.
 - Unsigned macOS binaries downloaded through a browser get quarantined and are
   blocked by Gatekeeper; `curl` and CI are unaffected. The README says so.
 - A renamed asset would leave the old one behind under `--clobber`; the publish
-  step uploads exactly four names plus `SHA256SUMS`, and a rename is a deliberate
-  edit.
+  step uploads exactly five archives plus `SHA256SUMS`, and a rename is a
+  deliberate edit. The `verify` step's asset count is what catches it.
 - Release builds are not cached, so every push recompiles three platforms;
   acceptable for a crate this size.

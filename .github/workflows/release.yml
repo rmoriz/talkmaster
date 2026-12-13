@@ -104,7 +104,14 @@ jobs:
             gh api --method POST "repos/{owner}/{repo}/git/refs" \
               -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
           fi
-          gh api "repos/{owner}/{repo}/git/refs/tags/latest" --jq '.object.sha'
+          # Printing the sha would make the invariant a matter of someone
+          # reading the log; the release and its notes both claim $GITHUB_SHA.
+          tagged=$(gh api "repos/{owner}/{repo}/git/refs/tags/latest" --jq '.object.sha')
+          test "$tagged" = "$GITHUB_SHA" || {
+            echo "tag latest names $tagged, not $GITHUB_SHA"
+            exit 1
+          }
+          echo "latest -> $tagged"
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -155,6 +162,25 @@ jobs:
           gh release edit latest --draft=false --prerelease=false
           gh release upload latest dist/talkmaster-* dist/SHA256SUMS --clobber
           gh release edit latest --notes-file notes.md --latest
+      # Everything above trusts its own writes. This step asks GitHub what it
+      # actually holds, so a tag that moved, an unpublished or half-uploaded
+      # release, and a URL the public cannot fetch all turn the run red instead
+      # of staying invisible until someone downloads a binary.
+      - name: verify
+        run: |
+          tagged=$(gh api "repos/{owner}/{repo}/git/refs/tags/latest" --jq '.object.sha')
+          test "$tagged" = "$GITHUB_SHA" || {
+            echo "tag latest moved during the run: $tagged"
+            exit 1
+          }
+          release=$(gh api "repos/{owner}/{repo}/releases/tags/latest" \
+            --jq '"\(.draft) \(.assets | length) \(.tag_name)"')
+          test "$release" = "false 6 latest" || {
+            echo "release is 'draft assets tag', not 'false 6 latest': $release"
+            exit 1
+          }
+          # No token is sent, so this is the anonymous view of the release.
+          curl -fsSL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/SHA256SUMS" >/dev/null
 
   container:
     needs: build

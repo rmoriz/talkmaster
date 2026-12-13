@@ -30,6 +30,8 @@ The image reuses the release binaries instead of compiling Rust again.
    and carries `LICENSE`, Debian's ffmpeg, CA certificates, and
    `fonts-dejavu-core`.
 7. Release notes and README show the `docker run` line and list arm64.
+8. After promotion, untagged package versions older than seven days are
+   deleted; `latest` and the images it references are never touched.
 
 ## Non-goals
 
@@ -38,6 +40,8 @@ The image reuses the release binaries instead of compiling Rust again.
 - Platforms beyond `linux/amd64` and `linux/arm64`.
 - Pinning the base image by digest.
 - Pruning old `sha-*` tags (they accumulate; only `latest` is advertised).
+- Scheduled cleanup runs; untagged versions are pruned during the release
+  workflow, which is when new ones appear.
 
 ## Anti-goals
 
@@ -58,12 +62,17 @@ The image reuses the release binaries instead of compiling Rust again.
 - `ubuntu-26.04-arm` is a current hosted label (pending in actionlint's list,
   added to `actionlint.yaml`).
 - New actions are the official Docker ones: `setup-qemu-action@v3`,
-  `setup-buildx-action@v3`, `login-action@v3`.
+  `setup-buildx-action@v3`, `login-action@v3`, plus
+  `dataaxiom/ghcr-cleanup-action@v1` for pruning. The cleanup action walks
+  multi-arch indices, so deleting an untagged parent takes its platform
+  children and never orphans `latest`.
 - `packages: write` lives only on the `container` job; the workflow default
   stays `contents: read`.
 - The image name is `ghcr.io/${{ github.repository }}`, lowercase.
 - First push creates a private package; making it public is a one-time manual
-  step in the GitHub package settings. The README says so.
+  step in the GitHub package settings, and the cleanup action additionally
+  needs the repository granted Admin under "Manage Actions access". The README
+  says so.
 - `ffmpeg` on Debian ships `/usr/bin/ffprobe`; `fonts-dejavu-core` provides the
   card font.
 - No image build cache; packaging is fast because nothing compiles.
@@ -74,7 +83,8 @@ The image reuses the release binaries instead of compiling Rust again.
 trixie is lean and its ffmpeg is current, but its glibc predates the runner's,
 so the preflight turns an invisible runtime failure into a red job before
 anything is pushed. The image is tagged `sha-<7>` first, smoke-tested, and only
-then promoted to `latest`.
+then promoted to `latest`. A cleanup step against the package then removes
+untagged versions older than seven days.
 
 Rejected: Ubuntu 26.04 as the base (guaranteed glibc match, but a larger base
 pulled from Ubuntu); trixie without the preflight (simplest YAML, but it can
@@ -109,6 +119,14 @@ setup → ghcr login → `docker buildx build --platform linux/amd64,linux/arm64
 A failed smoke leaves only the unadvertised `sha-<7>` tag; `latest` keeps
 pointing at the previous verified image.
 
+### Cleanup
+
+After promotion, `dataaxiom/ghcr-cleanup-action@v1` deletes untagged versions
+older than seven days (`delete-untagged`, `older-than: 7 days`,
+`exclude-tags: latest`, `validate: true`). A `workflow_dispatch` boolean
+`cleanup_dry_run` is forwarded as `dry-run`, so the first cleanup can be
+rehearsed without deleting. Tagged `sha-*` versions are deliberately kept.
+
 ### Dockerfile
 
 Root `Dockerfile`, built with the staged directory as context:
@@ -138,9 +156,9 @@ font are included. Release notes: one container line with the image name.
 ## Verification
 
 Static: `actionlint` on the workflow; `docker buildx build --help` for the flags
-used. Runtime: first manual dispatch, then `docker run` on both platforms and
-`docker manifest inspect ghcr.io/rmoriz/talkmaster:latest` for the two entries.
-The suite is unchanged.
+used. Runtime: first a manual dispatch with `cleanup_dry_run` on, then one with
+it off; then `docker run` on both platforms and `docker manifest inspect
+ghcr.io/rmoriz/talkmaster:latest` for the two entries. The suite is unchanged.
 
 ## Left to the builder
 
@@ -157,3 +175,8 @@ The suite is unchanged.
 - ghcr packages default to private; a release is only useful once made public.
 - `setup-qemu` makes the arm64 apt layer slow (minutes), acceptable per push.
 - `sha-*` tags grow without bound until someone prunes them.
+- The cleanup action is third-party; it deletes package versions and cannot be
+  dry-run on a push. The manual dry-run dispatch and `exclude-tags: latest`
+  limit the blast radius.
+- Public packages downloaded more than 5,000 times cannot be deleted by GitHub
+  policy; cleanup then reports them but cannot remove them.

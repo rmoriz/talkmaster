@@ -1,0 +1,137 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-latest
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - run: cargo test --locked
+
+  build:
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            name: linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: macos-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            name: macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: smoke
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/talkmaster"
+          if [ "$RUNNER_OS" = "Windows" ]; then binary="$binary.exe"; fi
+          "./$binary" --version
+      - name: package
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p stage
+          cp "target/${{ matrix.target }}/release/talkmaster" stage/
+          cp LICENSE stage/
+          tar -czf "talkmaster-${{ matrix.name }}.tar.gz" -C stage .
+      - name: package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/talkmaster.exe" stage/
+          Copy-Item LICENSE stage/
+          Compress-Archive -Path stage/* -DestinationPath "talkmaster-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: talkmaster-*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: |
+          cd dist
+          sha256sum talkmaster-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: notes
+        run: |
+          built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cat > notes.md <<EOF
+          # Latest build
+
+          Rolling release, rebuilt from \`main\` on every green CI run.
+
+          - Commit: \`$GITHUB_SHA\`
+          - Built: $built_at
+          - CI run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          ## Requirements
+
+          \`ffmpeg\` and \`ffprobe\` must be on \`PATH\`. The Linux binary needs
+          Ubuntu 26.04 or later. The macOS binaries are unsigned.
+
+          ## Assets
+
+          - \`talkmaster-linux-x86_64.tar.gz\`
+          - \`talkmaster-macos-aarch64.tar.gz\`
+          - \`talkmaster-macos-x86_64.tar.gz\`
+          - \`talkmaster-windows-x86_64.zip\`
+          - \`SHA256SUMS\`
+
+          Verify with \`sha256sum -c SHA256SUMS\`.
+
+          Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+          EOF
+      - name: publish
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "Latest build" --notes-file notes.md
+          fi
+          gh release upload latest dist/* --clobber
+          gh release edit latest --notes-file notes.md --latest

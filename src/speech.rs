@@ -15,7 +15,7 @@ pub fn prepare(
 ) -> Result<()> {
     if let Some(src) = &speech.src {
         let text = std::fs::read_to_string(root.join(src))
-            .with_context(|| format!("Textdatei fehlt: {src}"))?;
+            .with_context(|| format!("text file is missing: {src}"))?;
         speech.units = vec![Unit {
             text: text.trim().to_string(),
             gap_after: 0.0,
@@ -61,7 +61,7 @@ pub fn prepare(
         }
     }
     if units.is_empty() {
-        bail!("speech bleibt nach der Aussprache leer");
+        bail!("speech is empty after pronunciation");
     }
     log::detail(&format!(
         "speech {} -> {} unit(s)",
@@ -105,12 +105,12 @@ pub fn pronounce(
                         .case_insensitive(flags.contains('i'))
                         .build()
                         .with_context(|| {
-                            format!("Ausspracheregel ist kein gültiger Ausdruck: {pattern}")
+                            format!("pronunciation rule is not a valid expression: {pattern}")
                         })?;
                     out = re.replace_all(&out, replace.as_str()).to_string();
                 }
                 PronRule::SayAs { interpret, .. } => {
-                    let note = format!("say-as wird noch nicht umgesetzt: {interpret}");
+                    let note = format!("say-as is not implemented yet: {interpret}");
                     if !warned.contains(&note) {
                         warned.push(note);
                     }
@@ -132,7 +132,7 @@ fn mode_for(episode: &Episode, speech: &Speech, text: &str) -> Result<PrimingMod
         match mode {
             PrimingMode::Off => {}
             PrimingMode::Error => bail!(
-                "Priming-Konflikt: \"{}\" und \"{}\" teilen sich eine Syntheseeinheit",
+                "priming conflict: \"{}\" and \"{}\" share a synthesis unit",
                 conflict.a,
                 conflict.b
             ),
@@ -149,9 +149,9 @@ fn active_conflicts<'a>(episode: &'a Episode, text: &str) -> Result<Vec<&'a Conf
     let mut active = Vec::new();
     for conflict in &priming.conflicts {
         let a = Regex::new(&conflict.a)
-            .with_context(|| format!("Konfliktmuster ist ungültig: {}", conflict.a))?;
+            .with_context(|| format!("conflict pattern is invalid: {}", conflict.a))?;
         let b = Regex::new(&conflict.b)
-            .with_context(|| format!("Konfliktmuster ist ungültig: {}", conflict.b))?;
+            .with_context(|| format!("conflict pattern is invalid: {}", conflict.b))?;
         if a.is_match(text) && b.is_match(text) {
             active.push(conflict);
         }
@@ -166,7 +166,7 @@ fn split_conflicts(episode: &Episode, speech: &Speech, text: &str) -> Result<Vec
     let mut current = String::new();
     for sentence in sentences {
         if has_conflict(episode, &sentence)? {
-            bail!("Priming-Konflikt innerhalb eines Satzes: {sentence}");
+            bail!("priming conflict within a sentence: {sentence}");
         }
         let candidate = if current.is_empty() {
             sentence.clone()

@@ -80,11 +80,11 @@ mod tests {
         let body = body(
             Kind::OpenAi,
             &voice("gpt-4o-mini-tts", "marin"),
-            "Hallo.",
+            "Hello.",
             Some("warm"),
         );
         assert_eq!(body["model"], "gpt-4o-mini-tts");
-        assert_eq!(body["input"], "Hallo.");
+        assert_eq!(body["input"], "Hello.");
         assert_eq!(body["voice"], "marin");
         assert_eq!(body["response_format"], "pcm");
         assert_eq!(body["instructions"], "warm");
@@ -95,21 +95,21 @@ mod tests {
         let no_style = body(
             Kind::OpenAi,
             &voice("gpt-4o-mini-tts", "marin"),
-            "Hallo.",
+            "Hello.",
             None,
         );
         assert!(no_style.get("instructions").is_none());
         let tts1 = body(
             Kind::OpenAi,
             &voice("tts-1", "alloy"),
-            "Hallo.",
+            "Hello.",
             Some("warm"),
         );
         assert!(tts1.get("instructions").is_none());
         let compatible = body(
             Kind::OpenAiCompatible,
             &voice("tts-1", "alloy"),
-            "Hallo.",
+            "Hello.",
             Some("warm"),
         );
         assert_eq!(compatible["instructions"], "warm");

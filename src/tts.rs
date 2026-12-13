@@ -81,7 +81,7 @@ pub fn synthesize_all(
 ) -> Result<()> {
     let cache = cache_dir(root);
     std::fs::create_dir_all(&cache)
-        .with_context(|| format!("Cache-Verzeichnis fehlt: {}", cache.display()))?;
+        .with_context(|| format!("cache directory is missing: {}", cache.display()))?;
 
     let mut collector = Collector {
         config,
@@ -94,7 +94,7 @@ pub fn synthesize_all(
     collector.walk(episode, &episode.timeline)?;
     let workers = config.jobs.clamp(1, collector.jobs.len().max(1));
     log::detail(&format!(
-        "{} Einheit(en), {workers} parallel",
+        "{} unit(s), {workers} in parallel",
         collector.jobs.len()
     ));
     apple::ensure_voices(&apple_voices_to_check(&collector.jobs))?;
@@ -110,7 +110,7 @@ pub fn synthesize_all(
     )?;
     for (speaker, key, pitch, reference) in guard.drain() {
         warnings.push(format!(
-            "Stimme von {speaker} bleibt bei {key} daneben: {} Hz statt {} Hz",
+            "voice of {speaker} drifts at {key}: {} Hz instead of {} Hz",
             pitch.round(),
             reference.round()
         ));
@@ -171,7 +171,7 @@ impl Collector<'_> {
     fn speech(&mut self, episode: &Episode, speech: &Speech) -> Result<()> {
         let voice = episode
             .voice(&speech.speaker)
-            .with_context(|| format!("unbekannte Stimme: {}", speech.speaker))?
+            .with_context(|| format!("unknown voice: {}", speech.speaker))?
             .clone();
         let style = speech.style.style.clone().or_else(|| voice.style.clone());
         let speed = speech.style.speed.or(voice.speed).unwrap_or(1.0);
@@ -184,13 +184,13 @@ impl Collector<'_> {
             .unwrap_or_else(|| episode.lang.clone());
 
         if speed != 1.0 && !(0.5..=2.0).contains(&speed) {
-            let note = format!("Geschwindigkeit {speed} wird auf 0.5..2 begrenzt");
+            let note = format!("speed {speed} is clamped to 0.5..2");
             if !self.warnings.contains(&note) {
                 self.warnings.push(note);
             }
         }
         if pitch != 0.0 {
-            let note = "pitch wird noch nicht umgesetzt".to_string();
+            let note = "pitch is not implemented yet".to_string();
             if !self.warnings.contains(&note) {
                 self.warnings.push(note);
             }
@@ -205,7 +205,7 @@ impl Collector<'_> {
             .config
             .providers
             .resolve(&provider)
-            .with_context(|| format!("Stimme {} mit Anbieter {provider}", speech.speaker))?;
+            .with_context(|| format!("voice {} with provider {provider}", speech.speaker))?;
         log::trace(&format!(
             "voice {} · {} ({}) · base={} · key={} · model={} · name={} · style={} · speed={} · pitch={} · lang={}",
             speech.speaker,
@@ -242,7 +242,7 @@ impl Collector<'_> {
                 speech.speaker,
                 unit.text.chars().count(),
                 match (duplicate_of.is_some(), cached) {
-                    (true, _) => "doppelt",
+                    (true, _) => "duplicate",
                     (false, true) => "cache",
                     (false, false) => "synthesize",
                 }
@@ -312,7 +312,7 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
         }
         config::Kind::ElevenLabs => elevenlabs::synthesize(&job.backend, &job.voice, &job.text),
     }
-    .with_context(|| format!("Stimme {} · Einheit {}", job.speaker, job.key))?;
+    .with_context(|| format!("voice {} · unit {}", job.speaker, job.key))?;
     write_wav(&job.file, &pcm)
 }
 
@@ -338,7 +338,7 @@ fn recheck_cached(job: &UnitJob, guard: &VoiceGuard) -> Result<()> {
         return Ok(());
     }
     log::detail(&format!(
-        "Einheit {} klingt anders, wird neu geholt",
+        "unit {} sounds different, fetching it again",
         job.key
     ));
     synthesize_checked(job, guard)
@@ -395,7 +395,7 @@ impl VoiceGuard {
         match reference {
             Some(reference) => {
                 log::trace(&format!(
-                    "Einheit {} · {} Hz · Referenz {} Hz",
+                    "unit {} · {} Hz · reference {} Hz",
                     job.key,
                     pitch.round(),
                     reference.round()
@@ -418,7 +418,7 @@ impl VoiceGuard {
         };
         let mut best_off = off(best, reference);
         log::trace(&format!(
-            "Einheit {} · {} Hz · Referenz {} Hz",
+            "unit {} · {} Hz · reference {} Hz",
             job.key,
             best.round(),
             reference.round()
@@ -588,7 +588,7 @@ fn assign(
         Node::Speech(speech) => {
             let (start, len) = *spans
                 .get(*cursor)
-                .context("Timeline weicht von der Synthese ab")?;
+                .context("timeline deviates from the synthesis")?;
             *cursor += 1;
             let mut files = Vec::with_capacity(len);
             let mut durations = Vec::with_capacity(len);
@@ -599,7 +599,7 @@ fn assign(
                     match outcome {
                         Some(Ok(())) => {}
                         Some(Err(error)) => return Err(error),
-                        None if !job.cached => bail!("Einheit ohne Ergebnis: {}", job.key),
+                        None if !job.cached => bail!("unit without a result: {}", job.key),
                         None => {}
                     }
                 }
@@ -708,16 +708,16 @@ pub(crate) fn to_mix_rate(wav: &[u8]) -> Result<Vec<u8>> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .context("ffmpeg startet nicht")?;
-    let mut stdin = child.stdin.take().context("ffmpeg stdin fehlt")?;
+        .context("ffmpeg does not start")?;
+    let mut stdin = child.stdin.take().context("ffmpeg stdin is missing")?;
     let wav = wav.to_vec();
     let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &wav));
     let output = child.wait_with_output()?;
     writer
         .join()
-        .map_err(|_| anyhow::anyhow!("ffmpeg-Schreiber abgebrochen"))??;
+        .map_err(|_| anyhow::anyhow!("ffmpeg writer aborted"))??;
     if !output.status.success() {
-        bail!("ffmpeg kann die WAV-Antwort nicht lesen");
+        bail!("ffmpeg cannot read the WAV response");
     }
     Ok(output.stdout)
 }
@@ -758,8 +758,8 @@ fn openrouter(
 
 fn write_wav(path: &Path, pcm: &[u8]) -> Result<()> {
     let _ = std::fs::remove_file(sidecar(path));
-    let mut file = std::fs::File::create(path)
-        .with_context(|| format!("kann nicht schreiben: {}", path.display()))?;
+    let mut file =
+        std::fs::File::create(path).with_context(|| format!("cannot write: {}", path.display()))?;
     let data_len = pcm.len() as u32;
     let byte_rate = TTS_RATE * 2;
     file.write_all(b"RIFF")?;
@@ -779,7 +779,8 @@ fn write_wav(path: &Path, pcm: &[u8]) -> Result<()> {
 }
 
 pub fn wav_duration(path: &Path) -> Result<f64> {
-    let bytes = std::fs::read(path).with_context(|| format!("WAV fehlt: {}", path.display()))?;
+    let bytes =
+        std::fs::read(path).with_context(|| format!("WAV is missing: {}", path.display()))?;
     let data = bytes.len().saturating_sub(44) as f64;
     Ok(data / 2.0 / TTS_RATE as f64)
 }
@@ -813,20 +814,20 @@ mod tests {
 
     #[test]
     fn voice_prompt_quotes_the_text_behind_the_description() {
-        let text = voice_prompt("Hallo.", &voice("Helle Frauenstimme, ruhiges Tempo."), None);
-        assert_eq!(text, "Helle Frauenstimme, ruhiges Tempo. \"Hallo.\"");
+        let text = voice_prompt("Hello.", &voice("Bright female voice, calm pace."), None);
+        assert_eq!(text, "Bright female voice, calm pace. \"Hello.\"");
     }
 
     #[test]
     fn voice_prompt_terminates_the_description_without_style() {
-        let text = voice_prompt("Hallo.", &voice("Helle Frauenstimme"), None);
-        assert_eq!(text, "Helle Frauenstimme. \"Hallo.\"");
+        let text = voice_prompt("Hello.", &voice("Bright female voice"), None);
+        assert_eq!(text, "Bright female voice. \"Hello.\"");
     }
 
     #[test]
     fn voice_prompt_appends_a_style_hint() {
-        let text = voice_prompt("Hallo.", &voice("Helle Frauenstimme"), Some("erzählend"));
-        assert_eq!(text, "Helle Frauenstimme, erzählend. \"Hallo.\"");
+        let text = voice_prompt("Hello.", &voice("Bright female voice"), Some("narrating"));
+        assert_eq!(text, "Bright female voice, narrating. \"Hello.\"");
     }
 
     /// The register tests need ffmpeg to make a tone. Without it they skip
@@ -869,7 +870,7 @@ mod tests {
     #[test]
     fn measures_the_register_of_a_tone() {
         if !have_ffmpeg() {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
         let deep = temp("deep.wav");
@@ -885,7 +886,7 @@ mod tests {
     #[test]
     fn an_expected_register_picks_between_equal_peaks() {
         if !have_ffmpeg() {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
         let tone_path = temp("octave.wav");
@@ -933,8 +934,8 @@ mod tests {
         let prompt = voice("n");
         let mut catalog = voice("n");
         catalog.model = "google/gemini-3.8-flash-tts".to_string();
-        let prompt_key = unit_key("Hallo.", &backend, &prompt, None, 1.0, 0.0, "de");
-        let catalog_key = unit_key("Hallo.", &backend, &catalog, None, 1.0, 0.0, "de");
+        let prompt_key = unit_key("Hello.", &backend, &prompt, None, 1.0, 0.0, "de");
+        let catalog_key = unit_key("Hello.", &backend, &catalog, None, 1.0, 0.0, "de");
         assert_ne!(prompt_key, catalog_key);
     }
 
@@ -955,8 +956,8 @@ mod tests {
         let mut second_voice = voice("n");
         second_voice.provider = "studio-b".to_string();
         assert_eq!(
-            unit_key("Hallo.", &first, &first_voice, None, 1.0, 0.0, "de"),
-            unit_key("Hallo.", &second, &second_voice, None, 1.0, 0.0, "de")
+            unit_key("Hello.", &first, &first_voice, None, 1.0, 0.0, "de"),
+            unit_key("Hello.", &second, &second_voice, None, 1.0, 0.0, "de")
         );
     }
 
@@ -966,8 +967,8 @@ mod tests {
         let there = backend("a", config::Kind::OpenAi, "http://127.0.0.1:9100/v1");
         let spoken = voice("n");
         assert_ne!(
-            unit_key("Hallo.", &here, &spoken, None, 1.0, 0.0, "de"),
-            unit_key("Hallo.", &there, &spoken, None, 1.0, 0.0, "de")
+            unit_key("Hello.", &here, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hello.", &there, &spoken, None, 1.0, 0.0, "de")
         );
     }
 
@@ -976,13 +977,13 @@ mod tests {
 <episode xmlns="urn:podml:1" version="1" date="2026-12-10" lang="de" seed="1">
   <show name="Test"/>
   <voices>
-    <voice id="a" provider="silent" model="kein-modell" name="Stimme"/>
+    <voice id="a" provider="silent" model="no-model" name="Voice"/>
   </voices>
   <timeline>
     <seq>
-      <speech id="s1" speaker="a">Erster Satz.</speech>
-      <speech id="s2" speaker="a">Zweiter Satz.</speech>
-      <speech id="s3" speaker="a">Dritter Satz.</speech>
+      <speech id="s1" speaker="a">First sentence.</speech>
+      <speech id="s2" speaker="a">Second sentence.</speech>
+      <speech id="s3" speaker="a">Third sentence.</speech>
     </seq>
   </timeline>
   <outputs>
@@ -1046,12 +1047,12 @@ mod tests {
 <episode xmlns="urn:podml:1" version="1" date="2026-12-10" lang="de" seed="1">
   <show name="Test"/>
   <voices>
-    <voice id="a" provider="silent" model="kein-modell" name="Stimme"/>
+    <voice id="a" provider="silent" model="no-model" name="Voice"/>
   </voices>
   <timeline>
     <seq>
-      <speech id="s1" speaker="a">Gleicher Satz.</speech>
-      <speech id="s2" speaker="a">Gleicher Satz.</speech>
+      <speech id="s1" speaker="a">Same sentence.</speech>
+      <speech id="s2" speaker="a">Same sentence.</speech>
     </seq>
   </timeline>
   <outputs>
@@ -1084,8 +1085,8 @@ mod tests {
         let silent = backend("silent", config::Kind::Silent, "");
         let spoken = voice("Anna");
         assert_ne!(
-            unit_key("Hallo.", &apple, &spoken, None, 1.0, 0.0, "de"),
-            unit_key("Hallo.", &silent, &spoken, None, 1.0, 0.0, "de")
+            unit_key("Hello.", &apple, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hello.", &silent, &spoken, None, 1.0, 0.0, "de")
         );
     }
 
@@ -1093,9 +1094,9 @@ mod tests {
     fn different_apple_voices_get_different_keys() {
         let apple = backend("apple", config::Kind::Apple, "");
         assert_ne!(
-            unit_key("Hallo.", &apple, &voice("Anna"), None, 1.0, 0.0, "de"),
+            unit_key("Hello.", &apple, &voice("Anna"), None, 1.0, 0.0, "de"),
             unit_key(
-                "Hallo.",
+                "Hello.",
                 &apple,
                 &voice("Anna (Premium)"),
                 None,
@@ -1115,12 +1116,12 @@ mod tests {
         );
         let spoken = voice("JBFqnCBsd6RMkjVDRZzb");
         assert_eq!(
-            unit_key("Hallo.", &eleven, &spoken, None, 1.0, 0.0, "de"),
+            unit_key("Hello.", &eleven, &spoken, None, 1.0, 0.0, "de"),
             unit_key(
-                "Hallo.",
+                "Hello.",
                 &eleven,
                 &spoken,
-                Some("flüsternd"),
+                Some("whispering"),
                 1.0,
                 0.0,
                 "en"
@@ -1137,7 +1138,7 @@ mod tests {
         UnitJob {
             key: name.to_string(),
             speaker: "a".to_string(),
-            text: "Hallo.".to_string(),
+            text: "Hello.".to_string(),
             file: std::path::PathBuf::from("/nonexistent"),
             voice: voice(name),
             style: None,
@@ -1156,7 +1157,7 @@ mod tests {
             apple_job(config::Kind::Apple, "Anna (Premium)", false, None),
             apple_job(config::Kind::Apple, "Anna (Premium)", false, Some(0)),
             apple_job(config::Kind::Apple, "Petra (Premium)", true, None),
-            apple_job(config::Kind::Silent, "Stimme", false, None),
+            apple_job(config::Kind::Silent, "Voice", false, None),
             apple_job(config::Kind::OpenAi, "marin", false, None),
         ];
         assert_eq!(

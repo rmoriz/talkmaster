@@ -299,10 +299,10 @@ fn encode_one(
     let result = std::process::Command::new("ffmpeg")
         .args(&args)
         .output()
-        .context("ffmpeg nicht ausführbar")?;
+        .context("ffmpeg cannot be executed")?;
     if !result.status.success() {
         bail!(
-            "ffmpeg scheitert für {}: {}",
+            "ffmpeg fails for {}: {}",
             target.display(),
             String::from_utf8_lossy(&result.stderr).trim()
         );

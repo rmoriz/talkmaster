@@ -9,27 +9,27 @@ pub const NS: &str = "urn:podml:1";
 pub const SPLICE_GAP: f64 = 0.15;
 
 pub fn parse_episode(source: &str) -> Result<Episode> {
-    let doc = Document::parse(source).context("XML ist nicht wohlgeformt")?;
+    let doc = Document::parse(source).context("XML is not well-formed")?;
     let root = doc.root_element();
     if root.tag_name().name() != "episode" {
         bail!(
-            "Wurzelelement ist <{}>, erwartet <episode>",
+            "root element is <{}>, expected <episode>",
             root.tag_name().name()
         );
     }
     if root.tag_name().namespace() != Some(NS) {
-        bail!("Namensraum fehlt oder ist nicht {NS}");
+        bail!("namespace is missing or is not {NS}");
     }
     forbid_attrs(root, &["version", "date", "lang", "priming", "seed"])?;
     if root.attribute("version") != Some("1") {
-        bail!("version muss \"1\" sein");
+        bail!("version must be \"1\"");
     }
 
     let date = required(root, "date")?;
     let lang = required(root, "lang")?;
     let priming = mode_opt(root.attribute("priming"))?.unwrap_or(PrimingMode::Error);
     let seed = match root.attribute("seed") {
-        Some(value) => value.parse::<i64>().context("seed ist keine Ganzzahl")?,
+        Some(value) => value.parse::<i64>().context("seed is not an integer")?,
         None => {
             let mut hasher = Sha256::new();
             hasher.update(source.as_bytes());
@@ -68,13 +68,13 @@ pub fn parse_episode(source: &str) -> Result<Episode> {
             "postproduction" => 9,
             "timeline" => 10,
             "outputs" => 11,
-            other => bail!("<episode> kennt <{other}> nicht"),
+            other => bail!("<episode> does not allow <{other}>"),
         };
         if position + 1 < last {
-            bail!("<{name}> steht in der falschen Reihenfolge");
+            bail!("<{name}> is in the wrong order");
         }
         if seen.contains(&position) && position != 6 {
-            bail!("<{name}> kommt mehrfach vor");
+            bail!("<{name}> appears more than once");
         }
         seen.push(position);
         last = position + 1;
@@ -101,18 +101,18 @@ pub fn parse_episode(source: &str) -> Result<Episode> {
         lang,
         seed,
         priming,
-        show: show.context("episode/show fehlt")?,
+        show: show.context("episode/show is missing")?,
         title,
         description,
         shownotes,
-        voices: voices.context("episode/voices fehlt")?,
+        voices: voices.context("episode/voices is missing")?,
         pools: pools.unwrap_or_default(),
         pronunciation,
         priming_block,
         mix: mix.unwrap_or_else(Mix::with_defaults),
         postproduction: postproduction.unwrap_or_default(),
-        timeline: timeline.context("episode/timeline fehlt")?,
-        outputs: outputs.context("episode/outputs fehlt")?,
+        timeline: timeline.context("episode/timeline is missing")?,
+        outputs: outputs.context("episode/outputs is missing")?,
     })
 }
 
@@ -166,7 +166,7 @@ fn parse_show(node: roxmltree::Node) -> Result<Show> {
             "author" => show.author = Some(text(child)),
             "category" => show.category = Some(text(child)),
             "link" => show.link = Some(text(child)),
-            other => bail!("<show> kennt <{other}> nicht"),
+            other => bail!("<show> does not allow <{other}>"),
         }
     }
     Ok(show)
@@ -178,7 +178,7 @@ fn parse_shownotes(node: roxmltree::Node) -> Result<Shownotes> {
         None | Some("text") => ShownotesKind::Text,
         Some("html") => ShownotesKind::Html,
         Some("markdown") => ShownotesKind::Markdown,
-        Some(other) => bail!("unbekannter shownotes-Typ: {other}"),
+        Some(other) => bail!("unknown shownotes type: {other}"),
     };
     Ok(Shownotes {
         kind,
@@ -191,7 +191,7 @@ fn parse_voices(node: roxmltree::Node) -> Result<Vec<Voice>> {
     let mut voices = Vec::new();
     for voice in elements(node) {
         if voice.tag_name().name() != "voice" {
-            bail!("<voices> kennt <{}> nicht", voice.tag_name().name());
+            bail!("<voices> does not allow <{}>", voice.tag_name().name());
         }
         forbid_attrs(
             voice,
@@ -211,7 +211,7 @@ fn parse_voices(node: roxmltree::Node) -> Result<Vec<Voice>> {
         });
     }
     if voices.is_empty() {
-        bail!("<voices> ist leer");
+        bail!("<voices> is empty");
     }
     Ok(voices)
 }
@@ -221,7 +221,7 @@ fn parse_sounds(node: roxmltree::Node) -> Result<Vec<Pool>> {
     let mut pools = Vec::new();
     for pool in elements(node) {
         if pool.tag_name().name() != "pool" {
-            bail!("<sounds> kennt <{}> nicht", pool.tag_name().name());
+            bail!("<sounds> does not allow <{}>", pool.tag_name().name());
         }
         forbid_attrs(
             pool,
@@ -239,17 +239,17 @@ fn parse_sounds(node: roxmltree::Node) -> Result<Vec<Pool>> {
             None | Some("cycle") => Order::Cycle,
             Some("random") => Order::Random,
             Some("first") => Order::First,
-            Some(other) => bail!("pool/@order ist unbekannt: {other}"),
+            Some(other) => bail!("unknown pool/@order: {other}"),
         };
         let mut items = Vec::new();
         for item in elements(pool) {
             if item.tag_name().name() != "audio" {
-                bail!("<pool> kennt <{}> nicht", item.tag_name().name());
+                bail!("<pool> does not allow <{}>", item.tag_name().name());
             }
             items.push(parse_audio(item)?);
         }
         if items.is_empty() {
-            bail!("<pool> ohne <audio>");
+            bail!("<pool> without <audio>");
         }
         pools.push(Pool {
             id: required(pool, "id")?,
@@ -298,7 +298,7 @@ fn parse_pronunciation(node: roxmltree::Node) -> Result<PronLayer> {
                     term: required(child, "term")?,
                 });
             }
-            other => bail!("<pronunciation> kennt <{other}> nicht"),
+            other => bail!("<pronunciation> does not allow <{other}>"),
         }
     }
     Ok(PronLayer {
@@ -313,7 +313,7 @@ fn parse_priming(node: roxmltree::Node) -> Result<Priming> {
     let mut conflicts = Vec::new();
     for child in elements(node) {
         if child.tag_name().name() != "conflict" {
-            bail!("<priming> kennt <{}> nicht", child.tag_name().name());
+            bail!("<priming> does not allow <{}>", child.tag_name().name());
         }
         forbid_attrs(child, &["a", "b", "action"])?;
         conflicts.push(Conflict {
@@ -323,7 +323,7 @@ fn parse_priming(node: roxmltree::Node) -> Result<Priming> {
         });
     }
     if conflicts.is_empty() {
-        bail!("<priming> ohne <conflict>");
+        bail!("<priming> without <conflict>");
     }
     Ok(Priming { mode, conflicts })
 }
@@ -360,13 +360,14 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
             "high-pass" => {
                 forbid_attrs(child, &["frequency"])?;
                 effects.push(Effect::HighPass {
-                    frequency: number(child, "frequency")?.context("high-pass ohne frequency")?,
+                    frequency: number(child, "frequency")?
+                        .context("high-pass without frequency")?,
                 });
             }
             "low-pass" => {
                 forbid_attrs(child, &["frequency"])?;
                 effects.push(Effect::LowPass {
-                    frequency: number(child, "frequency")?.context("low-pass ohne frequency")?,
+                    frequency: number(child, "frequency")?.context("low-pass without frequency")?,
                 });
             }
             "equalizer" => {
@@ -375,12 +376,13 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
                     None | Some("peak") => EqKind::Peak,
                     Some("low-shelf") => EqKind::LowShelf,
                     Some("high-shelf") => EqKind::HighShelf,
-                    Some(other) => bail!("unbekannter equalizer-Typ: {other}"),
+                    Some(other) => bail!("unknown equalizer type: {other}"),
                 };
                 effects.push(Effect::Equalizer {
                     kind,
-                    frequency: number(child, "frequency")?.context("equalizer ohne frequency")?,
-                    gain: number(child, "gain")?.context("equalizer ohne gain")?,
+                    frequency: number(child, "frequency")?
+                        .context("equalizer without frequency")?,
+                    gain: number(child, "gain")?.context("equalizer without gain")?,
                     q: number(child, "q")?,
                 });
             }
@@ -390,7 +392,8 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
                     &["threshold", "ratio", "attack", "release", "makeup"],
                 )?;
                 effects.push(Effect::Compressor {
-                    threshold: number(child, "threshold")?.context("compressor ohne threshold")?,
+                    threshold: number(child, "threshold")?
+                        .context("compressor without threshold")?,
                     ratio: number(child, "ratio")?.unwrap_or(2.0),
                     attack: duration_attr(child, "attack")?.unwrap_or(0.020),
                     release: duration_attr(child, "release")?.unwrap_or(0.250),
@@ -405,7 +408,7 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
                     release: duration_attr(child, "release")?.unwrap_or(0.050),
                 });
             }
-            other => bail!("<postproduction> kennt <{other}> nicht"),
+            other => bail!("<postproduction> does not allow <{other}>"),
         }
     }
     Ok(Postproduction { effects })
@@ -414,12 +417,12 @@ fn parse_postproduction(node: roxmltree::Node) -> Result<Postproduction> {
 fn parse_timeline(node: roxmltree::Node) -> Result<Node> {
     forbid_attrs(node, &[])?;
     let mut children = elements(node);
-    let seq = children.next().context("<timeline> ohne <seq>")?;
+    let seq = children.next().context("<timeline> without <seq>")?;
     if children.next().is_some() {
-        bail!("<timeline> hat mehr als ein Kind");
+        bail!("<timeline> has more than one child");
     }
     if seq.tag_name().name() != "seq" {
-        bail!("<timeline> beginnt nicht mit <seq>");
+        bail!("<timeline> does not start with <seq>");
     }
     build_node(seq, "timeline", &Style::default())
 }
@@ -430,15 +433,15 @@ fn video_size(out: roxmltree::Node) -> Result<Option<(u32, u32)>> {
     };
     let (width, height) = value
         .split_once('x')
-        .with_context(|| format!("video braucht WIDTHxHEIGHT: {value}"))?;
+        .with_context(|| format!("video needs WIDTHxHEIGHT: {value}"))?;
     let width: u32 = width
         .parse()
-        .with_context(|| format!("Video-Breite ist keine Zahl: {value}"))?;
+        .with_context(|| format!("video width is not a number: {value}"))?;
     let height: u32 = height
         .parse()
-        .with_context(|| format!("Video-Höhe ist keine Zahl: {value}"))?;
+        .with_context(|| format!("video height is not a number: {value}"))?;
     if width == 0 || height == 0 {
-        bail!("Video-Maße müssen positiv sein: {value}");
+        bail!("video dimensions must be positive: {value}");
     }
     Ok(Some((width, height)))
 }
@@ -448,7 +451,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
     let mut outputs = Vec::new();
     for out in elements(node) {
         if out.tag_name().name() != "output" {
-            bail!("<outputs> kennt <{}> nicht", out.tag_name().name());
+            bail!("<outputs> does not allow <{}>", out.tag_name().name());
         }
         forbid_attrs(
             out,
@@ -470,7 +473,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
             "wav" => FileFormat::Wav,
             "flac" => FileFormat::Flac,
             "mp3" => FileFormat::Mp3,
-            other => bail!("unbekannter Container: {other}"),
+            other => bail!("unknown container: {other}"),
         };
         let codec = match out.attribute("codec") {
             None => Codec::default_for(container),
@@ -478,7 +481,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
             Some("pcm") => Codec::Pcm,
             Some("flac") => Codec::Flac,
             Some("mp3") => Codec::Mp3,
-            Some(other) => bail!("unbekannter Codec: {other}"),
+            Some(other) => bail!("unknown codec: {other}"),
         };
         outputs.push(Output {
             file: required(out, "file")?,
@@ -494,7 +497,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
         });
     }
     if outputs.is_empty() {
-        bail!("<outputs> ist leer");
+        bail!("<outputs> is empty");
     }
     Ok(outputs)
 }
@@ -505,7 +508,7 @@ fn parse_outputs(node: roxmltree::Node) -> Result<Vec<Output>> {
 fn artwork_flag(out: roxmltree::Node) -> Result<bool> {
     match out.attribute("artwork") {
         Some("card") | Some("auto") => bail!(
-            "<output>/@artwork ist nur true oder false; ein generiertes Cover gehört in <show><artwork src=\"{}\"/></show>",
+            "<output>/@artwork is only true or false; a generated cover belongs in <show><artwork src=\"{}\"/></show>",
             out.attribute("artwork").unwrap_or_default()
         ),
         _ => boolean(out, "artwork", true),
@@ -518,7 +521,7 @@ fn mode_opt(value: Option<&str>) -> Result<Option<PrimingMode>> {
         Some("error") => Ok(Some(PrimingMode::Error)),
         Some("split") => Ok(Some(PrimingMode::Split)),
         Some("off") => Ok(Some(PrimingMode::Off)),
-        Some(other) => bail!("unbekannter Priming-Modus: {other}"),
+        Some(other) => bail!("unknown priming mode: {other}"),
     }
 }
 
@@ -530,7 +533,7 @@ fn build_node(node: roxmltree::Node, parent: &str, inherited: &Style) -> Result<
         "audio" => Ok(Node::Audio(parse_audio(node)?)),
         "bed" => {
             if parent != "par" {
-                bail!("<bed> steht außerhalb eines <par>");
+                bail!("<bed> is outside a <par>");
             }
             Ok(Node::Bed(parse_bed(node)?))
         }
@@ -539,11 +542,11 @@ fn build_node(node: roxmltree::Node, parent: &str, inherited: &Style) -> Result<
         "chapter" => Ok(Node::Chapter(parse_chapter(node)?)),
         "ad" => {
             if parent != "seq" {
-                bail!("<ad> steht außerhalb einer <seq>");
+                bail!("<ad> is outside a <seq>");
             }
             Ok(Node::Ad(parse_ad(node, inherited)?))
         }
-        other => bail!("<{parent}> kennt <{other}> nicht"),
+        other => bail!("<{parent}> does not allow <{other}>"),
     }
 }
 
@@ -602,7 +605,7 @@ fn parse_speech(node: roxmltree::Node, inherited: &Style) -> Result<Speech> {
     )?;
     let src = optional(node, "src");
     if src.is_some() && !text(node).is_empty() {
-        bail!("<speech> hat sowohl src als auch Text");
+        bail!("<speech> has both src and text");
     }
     Ok(Speech {
         timing: timing(node)?,
@@ -689,7 +692,7 @@ fn walk_units(node: roxmltree::Node, acc: &mut Units) -> Result<()> {
                 forbid_attrs(child, &["rate", "pitch", "volume"])?;
                 walk_units(child, acc)?;
             }
-            other => bail!("<speech> kennt <{other}> nicht"),
+            other => bail!("<speech> does not allow <{other}>"),
         }
     }
     Ok(())
@@ -715,14 +718,14 @@ fn parse_audio(node: roxmltree::Node) -> Result<Audio> {
     )?;
     let role = match node.attribute("role") {
         None => Role::Sfx,
-        Some(value) => Role::parse(value).with_context(|| format!("unbekannte Rolle: {value}"))?,
+        Some(value) => Role::parse(value).with_context(|| format!("unknown role: {value}"))?,
     };
     let trim = match node.attribute("trim") {
         None => None,
         Some(value) => {
             let (start, end) = value
                 .split_once('-')
-                .with_context(|| format!("trim ohne Bereich: {value}"))?;
+                .with_context(|| format!("trim without a range: {value}"))?;
             Some((duration(start)?, duration(end)?))
         }
     };
@@ -819,7 +822,7 @@ fn parse_ad(node: roxmltree::Node, inherited: &Style) -> Result<Ad> {
     for child in elements(node) {
         let name = child.tag_name().name();
         if name == "ad" || name == "chapter" {
-            bail!("<ad> darf kein <{name}> enthalten");
+            bail!("<ad> cannot contain <{name}>");
         }
         children.push(build_node(child, "ad", inherited)?);
     }
@@ -904,7 +907,7 @@ mod tests {
         );
         let error = parse_episode(&broken).unwrap_err().to_string();
         assert!(
-            error.contains("ein generiertes Cover gehört in <show><artwork src=\"card\"/>"),
+            error.contains("a generated cover belongs in <show><artwork src=\"card\"/>"),
             "{error}"
         );
     }
@@ -961,13 +964,13 @@ mod tests {
     fn parses_generated_artwork_variants() {
         let auto = DOCUMENT.replace(
             "<show name=\"Minimal\"/>",
-            "<show name=\"Minimal\"><artwork src=\"auto\" prompt=\"zwei Mikrofone auf einem warmen Tisch\" provider=\"gemini\" model=\"gemini-nano-banana-3\" credit=\"Cover\"/></show>",
+            "<show name=\"Minimal\"><artwork src=\"auto\" prompt=\"two microphones on a warm table\" provider=\"gemini\" model=\"gemini-nano-banana-3\" credit=\"Cover\"/></show>",
         );
         let episode = parse_episode(&auto).unwrap();
         assert_eq!(episode.show.artwork.as_deref(), Some("auto"));
         assert_eq!(
             episode.show.artwork_prompt.as_deref(),
-            Some("zwei Mikrofone auf einem warmen Tisch")
+            Some("two microphones on a warm table")
         );
         assert_eq!(episode.show.artwork_provider.as_deref(), Some("gemini"));
         assert_eq!(

@@ -56,11 +56,11 @@ pub(super) fn generate(
     let key = cache_key(show, &length, &font);
     let path = dir.join(format!("{key}.png"));
     if path.exists() && !force {
-        log::detail(&format!("Bildkarte aus Cache · {key}"));
+        log::detail(&format!("card from cache · {key}"));
         return Ok(path);
     }
     log::detail(&format!(
-        "Bildkarte · {} · {length} · {color} · {key}",
+        "card · {} · {length} · {color} · {key}",
         show.name
     ));
     let font = parse_font(&font_path, bytes)?;
@@ -130,7 +130,7 @@ pub(super) fn find_font(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf>
             .is_some_and(|extension| extension.eq_ignore_ascii_case("ttc"))
         {
             bail!(
-                "Bildkarte: TALKMASTER_CARD_FONT ist eine .ttc-Sammlung; nötig ist eine einzelne .ttf: {}",
+                "card: TALKMASTER_CARD_FONT is a .ttc collection; a single .ttf is required: {}",
                 path.display()
             );
         }
@@ -138,7 +138,7 @@ pub(super) fn find_font(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf>
             return Ok(path);
         }
         bail!(
-            "Bildkarte: TALKMASTER_CARD_FONT zeigt auf keine Datei: {}",
+            "card: TALKMASTER_CARD_FONT does not point to a file: {}",
             path.display()
         );
     }
@@ -148,7 +148,7 @@ pub(super) fn find_font(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf>
             return Ok(path.to_path_buf());
         }
     }
-    bail!("Bildkarte: keine Schriftart gefunden; setze TALKMASTER_CARD_FONT auf eine .ttf-Datei")
+    bail!("card: no font found; point TALKMASTER_CARD_FONT at a .ttf file")
 }
 
 fn font_candidates() -> &'static [&'static str] {
@@ -180,17 +180,13 @@ fn font_candidates() -> &'static [&'static str] {
 
 fn read_font(path: &Path) -> Result<(FontIdentity, Vec<u8>)> {
     let bytes = std::fs::read(path)
-        .with_context(|| format!("Bildkarte: Schriftart nicht lesbar: {}", path.display()))?;
+        .with_context(|| format!("card: font is not readable: {}", path.display()))?;
     Ok((FontIdentity::new(path, &bytes), bytes))
 }
 
 fn parse_font(path: &Path, bytes: Vec<u8>) -> Result<Font> {
-    Font::from_bytes(bytes, FontSettings::default()).map_err(|error| {
-        anyhow!(
-            "Bildkarte: Schriftart nicht lesbar ({}): {error}",
-            path.display()
-        )
-    })
+    Font::from_bytes(bytes, FontSettings::default())
+        .map_err(|error| anyhow!("card: font is not readable ({}): {error}", path.display()))
 }
 
 /// The vertical composition of the card, in pixels from the top.
@@ -470,7 +466,7 @@ fn convert(root: &Path, path: &Path, canvas: &Canvas) -> Result<()> {
     let ppm = path.with_extension(format!("{pid}.tmp.ppm"));
     let partial = path.with_extension(format!("{pid}.tmp.png"));
     std::fs::write(&ppm, canvas.ppm())
-        .with_context(|| format!("Bildkarte: PPM nicht schreibbar: {}", ppm.display()))?;
+        .with_context(|| format!("card: PPM cannot be written: {}", ppm.display()))?;
     let args = convert_args(&relative(root, &ppm)?, &relative(root, &partial)?);
     log::trace(&format!("ffmpeg {}", args.join(" ")));
     let output = Command::new("ffmpeg")
@@ -479,18 +475,18 @@ fn convert(root: &Path, path: &Path, canvas: &Canvas) -> Result<()> {
         .output()
         .map_err(|error| {
             let _ = std::fs::remove_file(&ppm);
-            anyhow::Error::new(error).context("Bildkarte: ffmpeg nicht ausführbar")
+            anyhow::Error::new(error).context("card: ffmpeg cannot be executed")
         })?;
     let _ = std::fs::remove_file(&ppm);
     if !output.status.success() {
         let _ = std::fs::remove_file(&partial);
         bail!(
-            "Bildkarte scheitert (ffmpeg): {}",
+            "card failed (ffmpeg): {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     std::fs::rename(&partial, path)
-        .with_context(|| format!("Bildkarte nicht ablegbar: {}", path.display()))?;
+        .with_context(|| format!("card cannot be stored: {}", path.display()))?;
     Ok(())
 }
 
@@ -507,7 +503,7 @@ pub(super) fn convert_args(ppm: &Path, png: &Path) -> Vec<String> {
 }
 
 fn parse_color(value: &str) -> Result<[u8; 3]> {
-    let invalid = || anyhow!("Bildkarte: Farbe ist nicht #rrggbb: {value}");
+    let invalid = || anyhow!("card: color is not #rrggbb: {value}");
     let hex = value.trim().strip_prefix('#').ok_or_else(invalid)?;
     let bytes = hex.as_bytes();
     if bytes.len() != 6 || !bytes.iter().all(u8::is_ascii_hexdigit) {
@@ -523,7 +519,7 @@ mod tests {
     use super::*;
 
     fn test_font() -> Font {
-        let path = find_font(&|_| None).expect("keine Systemschriftart gefunden");
+        let path = find_font(&|_| None).expect("no system font found");
         let (_, bytes) = read_font(&path).unwrap();
         parse_font(&path, bytes).unwrap()
     }
@@ -531,22 +527,22 @@ mod tests {
     #[test]
     fn short_title_is_one_line() {
         let font = test_font();
-        let (size, lines) = fit_title(&font, "Zwei Mikrofone");
+        let (size, lines) = fit_title(&font, "Two microphones");
         assert_eq!(size, TITLE_SIZE);
-        assert_eq!(lines, vec!["Zwei Mikrofone".to_string()]);
+        assert_eq!(lines, vec!["Two microphones".to_string()]);
     }
 
     #[test]
     fn long_title_wraps_every_line_inside_the_limit() {
         let font = test_font();
-        let title = "Ein ziemlich langer Titel über zwei Mikrofone, einen warmen Tisch \
-                     und die Kunst des Zuhörens am späten Abend";
+        let title = "A rather long title about two microphones, a warm table \
+                     and the art of listening late in the evening";
         let (_, lines) = fit_title(&font, title);
         assert!(lines.len() > 1, "{lines:?}");
         assert!(lines.len() <= TITLE_MAX_LINES, "{lines:?}");
         for line in &lines {
             let width = text_width(&font, line, TITLE_SIZE);
-            assert!(width <= MAX_LINE_WIDTH, "{line:?} ist {width} breit");
+            assert!(width <= MAX_LINE_WIDTH, "{line:?} is {width} wide");
         }
     }
 
@@ -563,7 +559,7 @@ mod tests {
     #[test]
     fn more_than_four_lines_ends_with_an_ellipsis() {
         let font = test_font();
-        let (_, lines) = fit_title(&font, &"Wort ".repeat(120));
+        let (_, lines) = fit_title(&font, &"Word ".repeat(120));
         assert_eq!(lines.len(), TITLE_MAX_LINES);
         assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
     }
@@ -573,20 +569,20 @@ mod tests {
         let font = test_font();
         let overlong = "x".repeat(120);
         for title in [
-            "Kurz",
-            "Ein längerer Titel über zwei Mikrofone und einen warmen Tisch am Abend",
+            "Short",
+            "A somewhat longer title about two microphones and a warm table in the evening",
             overlong.as_str(),
         ] {
             let layout = layout(&font, title, "12:34");
             assert!(
                 layout.title_bottom() + 40.0 <= layout.duration_top,
-                "{title}: Titel endet bei {}, Dauer beginnt bei {}",
+                "{title}: title ends at {}, duration begins at {}",
                 layout.title_bottom(),
                 layout.duration_top
             );
             assert!(
                 layout.duration_bottom() + 20.0 <= layout.footer_top,
-                "{title}: Dauer endet bei {}, Hinweis beginnt bei {}",
+                "{title}: duration ends at {}, footer begins at {}",
                 layout.duration_bottom(),
                 layout.footer_top
             );
@@ -608,25 +604,22 @@ mod tests {
     #[test]
     fn the_footer_fills_the_width_and_keeps_its_margin() {
         let font = test_font();
-        for title in [
-            "Kurz",
-            "Ein Titel über zwei Mikrofone und einen warmen Tisch",
-        ] {
+        for title in ["Short", "A title about two microphones and a warm table"] {
             let layout = layout(&font, title, "12:34");
             let width = text_width(&font, CARD_FOOTER, layout.footer_size);
             assert!(
                 width <= FOOTER_MAX_WIDTH,
-                "{title}: Fußzeile ist {width} breit, erlaubt sind {FOOTER_MAX_WIDTH}"
+                "{title}: footer is {width} wide, {FOOTER_MAX_WIDTH} allowed"
             );
             assert!(
                 width >= FOOTER_MAX_WIDTH * 0.9,
-                "{title}: Fußzeile füllt nur {width} von {FOOTER_MAX_WIDTH}"
+                "{title}: footer fills only {width} of {FOOTER_MAX_WIDTH}"
             );
             assert!(layout.footer_size >= FOOTER_SIZE_MIN);
             assert!(layout.footer_top > layout.duration_bottom(), "{title}");
             assert!(
                 layout.footer_bottom() <= CARD_SIZE as f32 - FOOTER_MARGIN + 0.01,
-                "{title}: Fußzeile endet bei {}",
+                "{title}: footer ends at {}",
                 layout.footer_bottom()
             );
         }
@@ -635,19 +628,19 @@ mod tests {
     #[test]
     fn the_key_covers_layout_title_length_colour_variant_and_font() {
         let font = font_identity("/System/Library/Fonts/Supplemental/Arial.ttf", "aa");
-        let base = cache_key(&probe_show("Titel", None), "1:00", &font);
-        assert_eq!(base, cache_key(&probe_show("Titel", None), "1:00", &font));
-        assert_ne!(base, cache_key(&probe_show("Anderer", None), "1:00", &font));
-        assert_ne!(base, cache_key(&probe_show("Titel", None), "2:00", &font));
+        let base = cache_key(&probe_show("Title", None), "1:00", &font);
+        assert_eq!(base, cache_key(&probe_show("Title", None), "1:00", &font));
+        assert_ne!(base, cache_key(&probe_show("Other", None), "1:00", &font));
+        assert_ne!(base, cache_key(&probe_show("Title", None), "2:00", &font));
         assert_ne!(
             base,
-            cache_key(&probe_show("Titel", Some("#222222")), "1:00", &font)
+            cache_key(&probe_show("Title", Some("#222222")), "1:00", &font)
         );
         // A different font path or a different font file changes the key.
         assert_ne!(
             base,
             cache_key(
-                &probe_show("Titel", None),
+                &probe_show("Title", None),
                 "1:00",
                 &font_identity("/System/Library/Fonts/Supplemental/Verdana.ttf", "aa")
             )
@@ -655,7 +648,7 @@ mod tests {
         assert_ne!(
             base,
             cache_key(
-                &probe_show("Titel", None),
+                &probe_show("Title", None),
                 "1:00",
                 &font_identity("/System/Library/Fonts/Supplemental/Arial.ttf", "bb")
             )
@@ -664,9 +657,9 @@ mod tests {
         assert_ne!(
             base,
             key(&[
-                "andere-version",
+                "other-version",
                 Artwork::Card.as_str(),
-                "Titel",
+                "Title",
                 "1:00",
                 CARD_COLOR,
                 CARD_FOOTER,
@@ -681,7 +674,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("talkmaster-font-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("probe.ttf");
-        let show = probe_show("Titel", None);
+        let show = probe_show("Title", None);
         std::fs::write(&path, b"first font").unwrap();
         let before = cache_key(&show, "1:00", &identity(&path).unwrap());
         std::fs::write(&path, b"second font").unwrap();
@@ -732,13 +725,13 @@ mod tests {
             path
         );
         let error = find_font(&|name| {
-            (name == "TALKMASTER_CARD_FONT").then(|| "/gibt/es/nicht.ttf".to_string())
+            (name == "TALKMASTER_CARD_FONT").then(|| "/does/not/exist.ttf".to_string())
         })
         .unwrap_err()
         .to_string();
         assert!(error.contains("TALKMASTER_CARD_FONT"), "{error}");
         let error = find_font(&|name| {
-            (name == "TALKMASTER_CARD_FONT").then(|| "/gibt/es/nicht.ttc".to_string())
+            (name == "TALKMASTER_CARD_FONT").then(|| "/does/not/exist.ttc".to_string())
         })
         .unwrap_err()
         .to_string();
@@ -784,18 +777,18 @@ mod tests {
             .status()
             .is_err()
         {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
         if find_font(&|_| None).is_err() {
-            eprintln!("übersprungen: keine Schriftart");
+            eprintln!("skipped: no font");
             return;
         }
         let root = std::env::temp_dir().join(format!("talkmaster-card-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let show = Show {
-            name: "Interview: 'talk' 100% \\ fertig".to_string(),
+            name: "Interview: 'talk' 100% \\ done".to_string(),
             kind: None,
             artwork: Some("card".to_string()),
             artwork_credit: None,
@@ -811,7 +804,7 @@ mod tests {
         };
         let path = generate(&show, &root, &root, 61.0, false).unwrap();
         let bytes = std::fs::read(&path).unwrap();
-        assert!(bytes.starts_with(b"\x89PNG"), "keine PNG-Datei");
+        assert!(bytes.starts_with(b"\x89PNG"), "not a PNG file");
         assert!(bytes.len() > 1000);
     }
 }

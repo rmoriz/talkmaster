@@ -6,7 +6,7 @@ use crate::model::{Edge, TimeRef};
 pub fn required(node: Node, name: &str) -> Result<String> {
     node.attribute(name)
         .map(str::to_string)
-        .with_context(|| format!("<{}> ohne Attribut {}", node.tag_name().name(), name))
+        .with_context(|| format!("<{}> without attribute {}", node.tag_name().name(), name))
 }
 
 pub fn optional(node: Node, name: &str) -> Option<String> {
@@ -20,7 +20,7 @@ pub fn number(node: Node, name: &str) -> Result<Option<f64>> {
             .parse::<f64>()
             .with_context(|| {
                 format!(
-                    "<{}>/@{} ist keine Zahl: {value}",
+                    "<{}>/@{} is not a number: {value}",
                     node.tag_name().name(),
                     name
                 )
@@ -32,21 +32,21 @@ pub fn number(node: Node, name: &str) -> Result<Option<f64>> {
 pub fn duration(text: &str) -> Result<f64> {
     let text = text.trim();
     if text.is_empty() {
-        bail!("leere Dauer");
+        bail!("empty duration");
     }
     if let Some(value) = text.strip_suffix("ms") {
         return value
             .parse::<f64>()
             .map(|v| v / 1000.0)
-            .with_context(|| format!("ungültige Dauer: {text}"));
+            .with_context(|| format!("invalid duration: {text}"));
     }
     if let Some(value) = text.strip_suffix('s') {
         return value
             .parse::<f64>()
-            .with_context(|| format!("ungültige Dauer: {text}"));
+            .with_context(|| format!("invalid duration: {text}"));
     }
     text.parse::<f64>()
-        .with_context(|| format!("ungültige Dauer: {text}"))
+        .with_context(|| format!("invalid duration: {text}"))
 }
 
 pub fn duration_attr(node: Node, name: &str) -> Result<Option<f64>> {
@@ -62,7 +62,7 @@ pub fn boolean(node: Node, name: &str, default: bool) -> Result<bool> {
         Some("true") => Ok(true),
         Some("false") => Ok(false),
         Some(other) => bail!(
-            "<{}>/@{} ist kein Boolean: {other}",
+            "<{}>/@{} is not a boolean: {other}",
             node.tag_name().name(),
             name
         ),
@@ -73,7 +73,7 @@ pub fn forbid_attrs(node: Node, allowed: &[&str]) -> Result<()> {
     for attr in node.attributes() {
         if !allowed.contains(&attr.name()) {
             bail!(
-                "<{}> kennt das Attribut {} nicht",
+                "<{}> does not know the attribute {}",
                 node.tag_name().name(),
                 attr.name()
             );
@@ -112,7 +112,7 @@ pub fn time_ref(value: &str) -> Result<TimeRef> {
     };
     let id = &value[..pos];
     if id.is_empty() {
-        bail!("Zeitangabe ohne Kennung: {value}");
+        bail!("time reference without an id: {value}");
     }
     let rest = &value[pos + 1..];
     let (edge, tail) = if let Some(tail) = rest.strip_prefix("begin") {
@@ -120,7 +120,7 @@ pub fn time_ref(value: &str) -> Result<TimeRef> {
     } else if let Some(tail) = rest.strip_prefix("end") {
         (Edge::End, tail)
     } else {
-        bail!("Zeitangabe ohne .begin/.end: {value}");
+        bail!("time reference without .begin/.end: {value}");
     };
     let offset = if tail.is_empty() {
         0.0
@@ -129,7 +129,7 @@ pub fn time_ref(value: &str) -> Result<TimeRef> {
     } else if let Some(negative) = tail.strip_prefix('-') {
         -duration(negative)?
     } else {
-        bail!("Zeitversatz ohne Vorzeichen: {value}");
+        bail!("time offset without a sign: {value}");
     };
     Ok(TimeRef::Anchor {
         id: id.to_string(),

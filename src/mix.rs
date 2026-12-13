@@ -19,7 +19,7 @@ const SEGMENT: f64 = 120.0;
 
 pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path) -> Result<()> {
     if resolved.clips.is_empty() {
-        bail!("keine Clips zum Mischen");
+        bail!("no clips to mix");
     }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -80,7 +80,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         }
     }
     log::detail(&format!(
-        "mix {} clips at {} Hz in {} Fenster(n)",
+        "mix {} clips at {} Hz in {} window(s)",
         resolved.clips.len(),
         rate,
         windows.len()
@@ -173,7 +173,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
     }
     run(&command)?;
     if std::env::var("TALKMASTER_KEEP_PARTS").is_ok() {
-        log::detail(&format!("Zwischenstand {}", programme.display()));
+        log::detail(&format!("intermediate {}", programme.display()));
     }
 
     // `loudnorm` measures on the fly and moves its gain with the material, at
@@ -182,7 +182,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
     // calmer: a linear gain leaves the dynamics of the mix alone, and it cannot
     // step at a window seam.
     let gain = loudness_gain(&programme, mix)?;
-    log::detail(&format!("Lautheit {} dB", gain.round() as i64));
+    log::detail(&format!("loudness {} dB", gain.round() as i64));
     let command: Vec<String> = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -235,10 +235,10 @@ fn loudness_gain(programme: &Path, mix: &Mix) -> Result<f64> {
             "-",
         ])
         .output()
-        .context("ffmpeg nicht ausführbar")?;
+        .context("ffmpeg cannot be executed")?;
     if !output.status.success() {
         bail!(
-            "Lautheit nicht messbar: {}",
+            "loudness cannot be measured: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -579,11 +579,11 @@ fn probe_duration(path: &Path) -> Result<f64> {
         ])
         .arg(path)
         .output()
-        .context("ffprobe nicht ausführbar")?;
+        .context("ffprobe cannot be executed")?;
     String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse()
-        .with_context(|| format!("ffprobe ohne Dauer für {}", path.display()))
+        .with_context(|| format!("ffprobe without a duration for {}", path.display()))
 }
 
 fn input(args: &mut Vec<String>, path: &Path, loop_: bool) -> usize {
@@ -602,10 +602,10 @@ fn run(args: &[String]) -> Result<()> {
     let output = std::process::Command::new("ffmpeg")
         .args(args)
         .output()
-        .context("ffmpeg nicht ausführbar")?;
+        .context("ffmpeg cannot be executed")?;
     if !output.status.success() {
         bail!(
-            "ffmpeg scheitert: {}",
+            "ffmpeg fails: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }

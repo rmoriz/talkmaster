@@ -201,13 +201,13 @@ mod tests {
     fn generated_covers_are_reported_with_their_variant() {
         let auto = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
-            r#"<artwork src="auto" prompt="zwei Mikrofone"/>"#,
+            r#"<artwork src="auto" prompt="two microphones"/>"#,
         );
         let entries = build(&parse_episode(&auto).unwrap(), &Providers::default());
         let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
         assert!(artwork.context.contains("generated"), "{}", artwork.context);
         assert_eq!(artwork.file, "auto");
-        assert_eq!(artwork.prompt.as_deref(), Some("zwei Mikrofone"));
+        assert_eq!(artwork.prompt.as_deref(), Some("two microphones"));
         assert_eq!(artwork.model.as_deref(), Some("gpt-image-2.5-flare"));
         assert!(artwork.credit.is_none());
 

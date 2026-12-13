@@ -139,9 +139,9 @@ impl ApiKey {
     /// credential itself.
     pub fn describe(&self) -> String {
         match self {
-            ApiKey::None => "kein Schlüssel".to_string(),
-            ApiKey::Env(names) => names.join(" oder "),
-            ApiKey::Literal(_) => "aus talkmaster.toml".to_string(),
+            ApiKey::None => "API key".to_string(),
+            ApiKey::Env(names) => names.join(" or "),
+            ApiKey::Literal(_) => "from talkmaster.toml".to_string(),
         }
     }
 }
@@ -177,7 +177,7 @@ impl Backend {
         let Some(key) = key else {
             if self.kind.requires_key() {
                 bail!(
-                    "{} ist nicht gesetzt (Anbieter {})",
+                    "{} is not set (provider {})",
                     self.key.describe(),
                     self.name
                 );
@@ -231,13 +231,13 @@ impl Providers {
         for (name, entry) in file.providers {
             let kind = Kind::parse(&entry.kind).with_context(|| {
                 format!(
-                    "unbekannte Art für {name}: {}; gültig sind {}",
+                    "unknown kind for {name}: {}; valid kinds are {}",
                     entry.kind,
                     Kind::NAMES.join(", ")
                 )
             })?;
             if entry.api_key.is_some() && entry.api_key_env.is_some() {
-                bail!("{name}: api_key und api_key_env schließen sich aus");
+                bail!("{name}: api_key and api_key_env are mutually exclusive");
             }
             let base_url = match entry.base_url {
                 Some(base) => Some(normalize_base(&expand(&base, env)?)),
@@ -329,9 +329,7 @@ impl Providers {
                 key: default_key(kind),
             });
         }
-        bail!(
-            "unbekannter TTS-Anbieter: {name} (Einträge kommen aus talkmaster.toml oder --config)"
-        )
+        bail!("unknown TTS provider: {name} (entries come from talkmaster.toml or --config)")
     }
 }
 
@@ -354,7 +352,7 @@ fn base_for(kind: Kind, name: &str, env: &dyn Fn(&str) -> Option<String>) -> Res
     match kind.default_base() {
         Some(base) => Ok(base.to_string()),
         None => bail!(
-            "für {name} fehlt base_url; setze TALKMASTER_TTS_ENDPOINT oder einen Eintrag in talkmaster.toml"
+            "{name} is missing base_url; set TALKMASTER_TTS_ENDPOINT or add an entry to talkmaster.toml"
         ),
     }
 }
@@ -379,9 +377,9 @@ fn expand(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String> {
         let after = &rest[start + 2..];
         let end = after
             .find('}')
-            .with_context(|| format!("unerwartetes ${{ in {text}"))?;
+            .with_context(|| format!("unexpected ${{ in {text}"))?;
         let name = &after[..end];
-        let value = env(name).with_context(|| format!("{name} ist nicht gesetzt"))?;
+        let value = env(name).with_context(|| format!("{name} is not set"))?;
         expanded.push_str(&value);
         rest = &after[end + 1..];
     }
@@ -411,7 +409,7 @@ mod tests {
         assert_eq!(backend.name, "openai");
         assert_eq!(backend.base_url, "https://api.openai.com/v1");
         let error = backend.auth_header_with(&env_of(&[])).unwrap_err();
-        assert!(error.to_string().contains("(Anbieter openai)"), "{error}");
+        assert!(error.to_string().contains("(provider openai)"), "{error}");
     }
 
     #[test]

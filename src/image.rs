@@ -34,7 +34,7 @@ pub fn generate(
     };
     let dir = images_dir(root);
     std::fs::create_dir_all(&dir)
-        .with_context(|| format!("Bild-Cache fehlt: {}", dir.display()))?;
+        .with_context(|| format!("image cache is missing: {}", dir.display()))?;
     let path = match variant {
         Artwork::Card => card::generate(&episode.show, root, &dir, duration, force)?,
         Artwork::Auto => remote::generate(&episode.show, &dir, config, force)?,
@@ -55,7 +55,7 @@ pub fn check_provider(providers: &Providers, name: &str) -> Result<()> {
     match providers.kind(name) {
         Some(kind) => check_kind(kind, name),
         None => bail!(
-            "unbekannter Anbieter für artwork: {name} (Einträge kommen aus talkmaster.toml oder --config)"
+            "unknown artwork provider: {name} (entries come from talkmaster.toml or --config)"
         ),
     }
 }
@@ -64,7 +64,7 @@ fn check_kind(kind: Kind, name: &str) -> Result<()> {
     match kind {
         Kind::OpenAi | Kind::OpenAiCompatible | Kind::Gemini => Ok(()),
         _ => bail!(
-            "Anbieter {name} ({}) kann keine Bilder erzeugen; möglich sind openai, openai-compatible und gemini",
+            "provider {name} ({}) cannot generate images; use openai, openai-compatible or gemini",
             kind.as_str()
         ),
     }
@@ -101,7 +101,7 @@ fn images_dir(root: &Path) -> PathBuf {
 fn relative(root: &Path, path: &Path) -> Result<PathBuf> {
     path.strip_prefix(root)
         .map(Path::to_path_buf)
-        .with_context(|| format!("Bild liegt außerhalb des Dokuments: {}", path.display()))
+        .with_context(|| format!("image lies outside the document: {}", path.display()))
 }
 
 /// A cache key over everything that shapes the image.
@@ -136,9 +136,9 @@ mod tests {
         crate::parse::parse_episode(&format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <episode xmlns="urn:podml:1" version="1" date="2026-12-12" lang="de">
-  <show name="Kurzer Name"><artwork src="{artwork}"/></show>
+  <show name="Short name"><artwork src="{artwork}"/></show>
   <voices><voice id="h" provider="silent" model="m" name="n"/></voices>
-  <timeline><seq><speech speaker="h">Hallo.</speech></seq></timeline>
+  <timeline><seq><speech speaker="h">Hello.</speech></seq></timeline>
   <outputs><output file="o.wav" container="wav" codec="pcm" chapters="false" artwork="false"/></outputs>
 </episode>
 "#
@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn card_font() -> card::FontIdentity {
-        let path = card::find_font(&|_| None).expect("keine Schriftart für den Test");
+        let path = card::find_font(&|_| None).expect("no font for the test");
         card::identity(&path).unwrap()
     }
 
@@ -191,15 +191,15 @@ mod tests {
         assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
         show.artwork_provider = Some("house".to_string());
         assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
-        show.artwork_model = Some("eigenes-modell".to_string());
-        assert_eq!(model_label(&show, &providers), "eigenes-modell");
+        show.artwork_model = Some("custom-model".to_string());
+        assert_eq!(model_label(&show, &providers), "custom-model");
     }
 
     #[test]
     fn cached_card_skips_the_renderer() {
         let root = dir("card-cache");
         let mut episode = episode("card");
-        episode.show.name = "Titel: mit 'Sonderzeichen' 50% \\ ok".to_string();
+        episode.show.name = "Title: with 'special characters' 50% \\ ok".to_string();
         let expected = images_dir(&root).join(format!(
             "{}.png",
             card::cache_key(&episode.show, "1:02:05", &card_font())
@@ -262,7 +262,7 @@ mod tests {
         let _log = EnvGuard::set("TALKMASTER_FAKE_FFMPEG_LOG", log.as_os_str());
 
         let mut episode = episode("card");
-        episode.show.name = "Ein Titel mit Umlauten: äöü".to_string();
+        episode.show.name = "A title with umlauts: äöü".to_string();
         let cache = images_dir(&root).join(format!(
             "{}.png",
             card::cache_key(&episode.show, "1:01", &card_font())
@@ -344,7 +344,7 @@ mod tests {
         assert!(check_provider(&providers, "gemini").is_ok());
         let error = check_provider(&providers, "copy").unwrap_err().to_string();
         assert!(error.contains("copy"), "{error}");
-        assert!(error.contains("keine Bilder"), "{error}");
+        assert!(error.contains("cannot generate images"), "{error}");
         let error = check_provider(&providers, "openrouter")
             .unwrap_err()
             .to_string();
@@ -352,19 +352,19 @@ mod tests {
         let error = check_provider(&providers, "openaii")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("unbekannter Anbieter"), "{error}");
+        assert!(error.contains("unknown artwork provider"), "{error}");
     }
 
     #[test]
     fn an_unsupported_kind_never_reaches_the_network() {
         let root = dir("unsupported");
-        let mut episode = auto_episode("zwei Mikrofone");
+        let mut episode = auto_episode("two microphones");
         episode.show.artwork_provider = Some("silent".to_string());
         let error = generate(&mut episode, &root, &config(""), 0.0, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("silent"), "{error}");
-        assert!(error.contains("keine Bilder"), "{error}");
+        assert!(error.contains("cannot generate images"), "{error}");
     }
 
     #[test]
@@ -373,12 +373,12 @@ mod tests {
         let config = config(
             "[providers.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\n",
         );
-        let mut episode = auto_episode("zwei Mikrofone");
+        let mut episode = auto_episode("two microphones");
         episode.show.artwork_provider = Some("local".to_string());
         let backend = config.providers.resolve("local").unwrap();
         let expected = images_dir(&root).join(format!(
             "{}.png",
-            remote::cache_key(&backend, OPENAI_MODEL, "zwei Mikrofone")
+            remote::cache_key(&backend, OPENAI_MODEL, "two microphones")
         ));
         assert_eq!(backend.kind, Kind::OpenAiCompatible);
         std::fs::create_dir_all(expected.parent().unwrap()).unwrap();

@@ -19,12 +19,12 @@ pub fn synthesize(voice: &Voice, text: &str, cache_file: &Path) -> Result<Vec<u8
     let _ = std::fs::remove_file(&temp);
     if !output.status.success() {
         bail!(
-            "say für Stimme {} scheiterte: {}",
+            "say failed for voice {}: {}",
             voice.name,
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let wav = read.with_context(|| format!("say lieferte kein Audio für Stimme {}", voice.name))?;
+    let wav = read.with_context(|| format!("say produced no audio for voice {}", voice.name))?;
     transcode(&wav, &voice.name)
 }
 
@@ -33,11 +33,11 @@ pub fn synthesize(voice: &Voice, text: &str, cache_file: &Path) -> Result<Vec<u8
 /// picture here is the real "no audio" signal and must not be cached.
 fn transcode(wav: &[u8], name: &str) -> Result<Vec<u8>> {
     if wav.is_empty() {
-        bail!("say lieferte kein Audio für Stimme {name}");
+        bail!("say produced no audio for voice {name}");
     }
     let pcm = to_mix_rate(wav)?;
     if pcm.is_empty() {
-        bail!("say lieferte kein Audio für Stimme {name}");
+        bail!("say produced no audio for voice {name}");
     }
     Ok(pcm)
 }
@@ -65,11 +65,12 @@ fn run(voice: &Voice, text: &str, output_path: &Path) -> Result<std::process::Ou
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .context("say startet nicht (Apple-Sprachausgabe)")?;
-    let mut stdin = child.stdin.take().context("say stdin fehlt")?;
-    std::io::Write::write_all(&mut stdin, text.as_bytes()).context("say nimmt den Text nicht")?;
+        .context("say does not start (Apple speech synthesis)")?;
+    let mut stdin = child.stdin.take().context("say stdin is missing")?;
+    std::io::Write::write_all(&mut stdin, text.as_bytes())
+        .context("say does not accept the text")?;
     drop(stdin);
-    child.wait_with_output().context("say endet nicht")
+    child.wait_with_output().context("say does not finish")
 }
 
 /// Check that every requested voice is installed. An empty request is a no-op
@@ -87,7 +88,7 @@ fn ensure_macos() -> Result<()> {
     if cfg!(target_os = "macos") {
         Ok(())
     } else {
-        bail!("Apple-Sprachausgabe gibt es nur unter macOS")
+        bail!("Apple speech synthesis is only available on macOS")
     }
 }
 
@@ -95,10 +96,10 @@ fn installed_voices() -> Result<Vec<String>> {
     let output = std::process::Command::new("say")
         .args(["-v", "?"])
         .output()
-        .context("say startet nicht (Apple-Sprachausgabe)")?;
+        .context("say does not start (Apple speech synthesis)")?;
     if !output.status.success() {
         bail!(
-            "say -v '?' scheiterte: {}",
+            "say -v '?' failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -147,7 +148,7 @@ pub fn check_installed(needed: &[String], installed: &[String]) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "unbekannte Apple-Stimme(n): {} — `say -v '?'` zeigt die installierten Stimmen",
+        "unknown Apple voice(s): {} — `say -v '?'` lists the installed voices",
         unknown.join(", ")
     )
 }
@@ -158,9 +159,9 @@ mod tests {
 
     #[test]
     fn parse_voices_reads_padded_names_and_parentheses() {
-        let text = "Anna                de_DE    # Hallo! Ich heiße Anna.\n\
-                    Anna (Premium)      de_DE    # Hallo! Ich heiße Anna.\n\
-                    Eddy (Deutsch (Deutschland)) de_DE    # Hallo! Ich heiße Eddy.\n\
+        let text = "Anna                de_DE    # Hello! My name is Anna.\n\
+                    Anna (Premium)      de_DE    # Hello! My name is Anna.\n\
+                    Eddy (Deutsch (Deutschland)) de_DE    # Hello! My name is Eddy.\n\
                     Bad News            en_US    # Hello! My name is Bad News.\n\
                     Majed               ar_001   # مرحبًا! اسمي ماجد.\n";
         assert_eq!(
@@ -207,11 +208,11 @@ mod tests {
     #[test]
     fn a_header_only_wav_is_reported_as_no_audio() {
         if !have_ffmpeg() {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
         let error = transcode(&header_only_wav(), "Anna").unwrap_err();
-        assert!(error.to_string().contains("kein Audio"), "{error}");
+        assert!(error.to_string().contains("no audio"), "{error}");
     }
 
     #[test]
@@ -248,7 +249,10 @@ mod tests {
     #[test]
     fn a_real_request_off_macos_names_the_platform() {
         let error = ensure_voices(&["Anna".to_string()]).unwrap_err();
-        assert!(error.to_string().contains("nur unter macOS"), "{error}");
+        assert!(
+            error.to_string().contains("only available on macOS"),
+            "{error}"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -256,11 +260,14 @@ mod tests {
     fn synthesis_off_macos_is_refused() {
         let error = synthesize(
             &voice("Anna"),
-            "Hallo.",
+            "Hello.",
             std::path::Path::new("/tmp/talkmaster-x.wav"),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("nur unter macOS"), "{error}");
+        assert!(
+            error.to_string().contains("only available on macOS"),
+            "{error}"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -269,15 +276,20 @@ mod tests {
         let Ok(installed) = installed_voices() else {
             return;
         };
-        let Some(name) = ["Anna (Premium)", "Anna (Enhanced)", "Anna", "Samantha", "Alex"]
-            .into_iter()
-            .find(|name| installed.iter().any(|voice| voice == name))
-        else {
-            eprintln!("übersprungen: keine Teststimme installiert");
+        let Some(name) = [
+            "Anna (Premium)",
+            "Anna (Enhanced)",
+            "Anna",
+            "Samantha",
+            "Alex",
+        ]
+        .into_iter()
+        .find(|name| installed.iter().any(|voice| voice == name)) else {
+            eprintln!("skipped: no test voice installed");
             return;
         };
         if !have_ffmpeg() {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
         let dir = std::env::temp_dir().join(format!("talkmaster-apple-{}", std::process::id()));
@@ -286,29 +298,29 @@ mod tests {
         // only honest expectation: `say` puts an FLLR chunk before the samples,
         // so a fixed 44-byte header strip would still look like plausible audio.
         let probe = dir.join("probe.wav");
-        run(&voice(name), "Hallo Welt.", &probe).unwrap();
+        run(&voice(name), "Hello world.", &probe).unwrap();
         let wav = std::fs::read(&probe).unwrap();
         let declared = data_len(&wav);
-        assert!(declared > 0, "Test-WAV ohne data-Chunk");
+        assert!(declared > 0, "test WAV without a data chunk");
 
         let cache_file = dir.join("unit.wav");
-        let pcm = synthesize(&voice(name), "Hallo Welt.", &cache_file).unwrap();
+        let pcm = synthesize(&voice(name), "Hello world.", &cache_file).unwrap();
         assert!(!pcm.is_empty());
         assert!(!pcm.starts_with(b"RIFF"));
         assert_eq!(pcm.len() % 2, 0);
         assert_eq!(
             pcm.len(),
             declared,
-            "PCM muss genau der data-Chunk sein, nicht der Rest nach einem festen Kopf"
+            "PCM must be exactly the data chunk, not the rest after a fixed header"
         );
         assert!(
             pcm.len() as f64 / 2.0 / crate::tts::TTS_RATE as f64 > 0.2,
-            "zu kurz: {} bytes",
+            "too short: {} bytes",
             pcm.len()
         );
         assert!(
             !temp_path(&cache_file).exists(),
-            "temporäre Datei liegt noch herum"
+            "temporary file is still lying around"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -331,10 +343,7 @@ mod tests {
         let temp = temp_path(std::path::Path::new("/nonexistent/abc.wav"));
         assert_eq!(
             temp,
-            std::path::PathBuf::from(format!(
-                "/nonexistent/abc.say.{}.wav",
-                std::process::id()
-            ))
+            std::path::PathBuf::from(format!("/nonexistent/abc.say.{}.wav", std::process::id()))
         );
     }
 
@@ -344,19 +353,25 @@ mod tests {
         let Ok(installed) = installed_voices() else {
             return;
         };
-        let Some(name) = ["Anna (Premium)", "Anna (Enhanced)", "Anna", "Samantha", "Alex"]
-            .into_iter()
-            .find(|name| installed.iter().any(|voice| voice == name))
-        else {
+        let Some(name) = [
+            "Anna (Premium)",
+            "Anna (Enhanced)",
+            "Anna",
+            "Samantha",
+            "Alex",
+        ]
+        .into_iter()
+        .find(|name| installed.iter().any(|voice| voice == name)) else {
             return;
         };
         if !have_ffmpeg() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("talkmaster-apple-empty-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("talkmaster-apple-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let error = synthesize(&voice(name), "\u{200b}", &dir.join("unit.wav")).unwrap_err();
-        assert!(error.to_string().contains("kein Audio"), "{error}");
+        assert!(error.to_string().contains("no audio"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

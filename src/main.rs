@@ -221,14 +221,14 @@ fn render(
 
 fn read_document(doc: &Path) -> Result<(String, PathBuf)> {
     let text = std::fs::read_to_string(doc)
-        .with_context(|| format!("Dokument fehlt: {}", doc.display()))?;
+        .with_context(|| format!("document is missing: {}", doc.display()))?;
     let canonical = doc
         .canonicalize()
-        .with_context(|| format!("Dokument fehlt: {}", doc.display()))?;
+        .with_context(|| format!("document is missing: {}", doc.display()))?;
     let root = canonical
         .parent()
         .map(Path::to_path_buf)
-        .context("Dokument ohne Verzeichnis")?;
+        .context("document has no parent directory")?;
     Ok((text, root))
 }
 

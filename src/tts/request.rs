@@ -14,13 +14,13 @@ pub struct Wording {
 }
 
 pub const SPEECH: Wording = Wording {
-    subject: "Sprachausgabe",
-    empty: "Audio",
+    subject: "Speech synthesis",
+    empty: "audio",
 };
 
 pub const IMAGE: Wording = Wording {
-    subject: "Bildgenerierung",
-    empty: "Bild",
+    subject: "Image generation",
+    empty: "image",
 };
 
 /// POST a JSON body and return the raw response. Rate limits, server-side
@@ -77,7 +77,7 @@ pub fn send(
         };
         if status.is_success() {
             if bytes.is_empty() {
-                bail!("leere {}-Antwort", wording.empty);
+                bail!("empty {} response", wording.empty);
             }
             return Ok(bytes.to_vec());
         }
@@ -88,7 +88,7 @@ pub fn send(
         }
         pause(attempt);
     }
-    bail!("{} scheitert: {last}", wording.subject)
+    bail!("{} failed: {last}", wording.subject)
 }
 
 /// One request, no retry. Image generation is billed and not idempotent, so a
@@ -117,19 +117,19 @@ pub fn send_once(
     }
     let response = request
         .send()
-        .with_context(|| format!("{} scheitert: Transportfehler", wording.subject))?;
+        .with_context(|| format!("{} failed: transport error", wording.subject))?;
     let status = response.status();
     let bytes = response
         .bytes()
-        .with_context(|| format!("{} scheitert: Antwort nicht lesbar", wording.subject))?;
+        .with_context(|| format!("{} failed: response not readable", wording.subject))?;
     if status.is_success() {
         if bytes.is_empty() {
-            bail!("leere {}-Antwort", wording.empty);
+            bail!("empty {} response", wording.empty);
         }
         return Ok(bytes.to_vec());
     }
     bail!(
-        "{} scheitert: {}",
+        "{} failed: {}",
         wording.subject,
         describe_error(status.as_u16(), &bytes)
     )
@@ -154,7 +154,12 @@ fn retryable(status: u16) -> bool {
 /// an exhausted retry read the same.
 pub fn describe_error(status: u16, body: &[u8]) -> String {
     if let Ok(json) = serde_json::from_slice::<Value>(body) {
-        for pointer in ["/error/message", "/detail/message", "/detail", "/detail/0/msg"] {
+        for pointer in [
+            "/error/message",
+            "/detail/message",
+            "/detail",
+            "/detail/0/msg",
+        ] {
             if let Some(message) = json.pointer(pointer).and_then(Value::as_str) {
                 return format!("HTTP {status}: {message}");
             }
@@ -179,10 +184,7 @@ mod tests {
     #[test]
     fn elevenlabs_errors_are_unwrapped() {
         let nested = br#"{"detail":{"status":"invalid_request","message":"voice_id not found"}}"#;
-        assert_eq!(
-            describe_error(404, nested),
-            "HTTP 404: voice_id not found"
-        );
+        assert_eq!(describe_error(404, nested), "HTTP 404: voice_id not found");
 
         let plain = br#"{"detail":"invalid api key"}"#;
         assert_eq!(describe_error(401, plain), "HTTP 401: invalid api key");
@@ -205,9 +207,9 @@ mod tests {
 
     #[test]
     fn image_wording_does_not_mention_speech() {
-        assert_eq!(SPEECH.subject, "Sprachausgabe");
-        assert_eq!(SPEECH.empty, "Audio");
-        assert_eq!(IMAGE.subject, "Bildgenerierung");
-        assert_eq!(IMAGE.empty, "Bild");
+        assert_eq!(SPEECH.subject, "Speech synthesis");
+        assert_eq!(SPEECH.empty, "audio");
+        assert_eq!(IMAGE.subject, "Image generation");
+        assert_eq!(IMAGE.empty, "image");
     }
 }

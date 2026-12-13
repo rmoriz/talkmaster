@@ -11,17 +11,17 @@ pub fn validate(episode: &Episode, root: &Path, providers: &Providers) -> Result
     let mut ids: HashSet<String> = HashSet::new();
     for voice in &episode.voices {
         if !ids.insert(voice.id.clone()) {
-            bail!("doppelte id: {}", voice.id);
+            bail!("duplicate id: {}", voice.id);
         }
     }
     for pool in &episode.pools {
         if !ids.insert(pool.id.clone()) {
-            bail!("doppelte id: {}", pool.id);
+            bail!("duplicate id: {}", pool.id);
         }
         for item in &pool.items {
             if let Some(id) = &item.timing.id {
                 if !ids.insert(id.clone()) {
-                    bail!("doppelte id: {id}");
+                    bail!("duplicate id: {id}");
                 }
             }
         }
@@ -39,7 +39,7 @@ pub fn validate(episode: &Episode, root: &Path, providers: &Providers) -> Result
 fn collect_ids(node: &Node, ids: &mut HashSet<String>) -> Result<()> {
     if let Some(id) = node.id() {
         if !ids.insert(id.to_string()) {
-            bail!("doppelte id: {id}");
+            bail!("duplicate id: {id}");
         }
     }
     for child in children(node) {
@@ -61,10 +61,10 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
     match node {
         Node::Speech(speech) => {
             if episode.voice(&speech.speaker).is_none() {
-                bail!("speech spricht mit unbekannter Stimme: {}", speech.speaker);
+                bail!("speech uses an unknown voice: {}", speech.speaker);
             }
             if speech.units.is_empty() && speech.src.is_none() {
-                bail!("speech ohne Text");
+                bail!("speech without text");
             }
             if let Some(src) = &speech.src {
                 asset(root, src)?;
@@ -74,19 +74,19 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
             asset(root, &audio.src)?;
             if let Some((start, end)) = audio.trim {
                 if end <= start {
-                    bail!("trim endet vor dem Start: {}", audio.src);
+                    bail!("trim ends before its start: {}", audio.src);
                 }
             }
         }
         Node::Bed(bed) => {
             let path = asset(root, &bed.src)?;
             if bed.loop_ && duration_of(&path)? <= 0.0 {
-                bail!("<bed loop=\"true\"> mit leerer Datei: {}", bed.src);
+                bail!("<bed loop=\"true\"> with an empty file: {}", bed.src);
             }
         }
         Node::Separator(sep) => {
             if episode.pool(&sep.pool).is_none() {
-                bail!("separator verweist auf unbekannten Pool: {}", sep.pool);
+                bail!("separator refers to an unknown pool: {}", sep.pool);
             }
         }
         Node::Chapter(chapter) => {
@@ -103,7 +103,7 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
                     .iter()
                     .any(|child| child.id() == Some(id))
                 {
-                    bail!("endsync nennt kein Kind: {id}");
+                    bail!("endsync names no child: {id}");
                 }
             }
         }
@@ -120,7 +120,7 @@ fn check_timing(_episode: &Episode, node: &Node, ids: &HashSet<String>) -> Resul
     for reference in [&timing.begin, &timing.end].into_iter().flatten() {
         if let TimeRef::Anchor { id, .. } = reference {
             if !ids.contains(id) {
-                bail!("Zeitangabe verweist auf unbekannte id: {id}");
+                bail!("timing refers to an unknown id: {id}");
             }
         }
     }
@@ -156,11 +156,11 @@ fn check_pronunciation(episode: &Episode) -> Result<()> {
                 )
                 .build()
                 .with_context(|| {
-                    format!("Ausspracheregel ist kein gültiger Ausdruck: {pattern}")
+                    format!("pronunciation rule is not a valid expression: {pattern}")
                 })?;
             for term in &protects {
                 if re.is_match(term) {
-                    bail!("Ausspracheregel trifft geschützten Begriff: {term}");
+                    bail!("pronunciation rule matches a protected term: {term}");
                 }
             }
         }
@@ -175,24 +175,24 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
     for output in &episode.outputs {
         relative(&output.file)?;
         if !seen.insert(output.file.clone()) {
-            bail!("Ausgabedatei doppelt: {}", output.file);
+            bail!("duplicate output file: {}", output.file);
         }
         if assets.contains(&output.file) {
-            bail!("Ausgabedatei überschreibt eine Quelle: {}", output.file);
+            bail!("output file overwrites a source: {}", output.file);
         }
         if !output.codec.fits(output.container) {
             bail!(
-                "Codec {:?} passt nicht zu Container {:?}: {}",
+                "codec {:?} does not fit container {:?}: {}",
                 output.codec,
                 output.container,
                 output.file
             );
         }
         if output.bitrate.is_some() && !output.codec.lossy() {
-            bail!("Bitrate bei verlustfreier Ausgabe: {}", output.file);
+            bail!("bitrate on a lossless output: {}", output.file);
         }
         if output.video.is_some() && output.container != FileFormat::Mp4 {
-            bail!("video nur bei mp4: {}", output.file);
+            bail!("video only in mp4: {}", output.file);
         }
         if output.video.is_some() {
             // S28: a video output needs an image of its own or the show artwork.
@@ -202,7 +202,7 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
                 .as_deref()
                 .or(episode.show.artwork.as_deref())
                 .with_context(|| {
-                    format!("Video ohne Bild (image oder artwork): {}", output.file)
+                    format!("video without an image (image or artwork): {}", output.file)
                 })?;
             match &output.image {
                 Some(explicit) => {
@@ -258,10 +258,10 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
         match Artwork::parse(artwork) {
             Some(Artwork::Card) => {
                 if show.artwork_prompt.is_some() {
-                    bail!("artwork src=\"card\" kennt kein prompt");
+                    bail!("artwork src=\"card\" takes no prompt");
                 }
                 if show.artwork_provider.is_some() || show.artwork_model.is_some() {
-                    bail!("artwork src=\"card\" kennt provider und model nicht");
+                    bail!("artwork src=\"card\" takes no provider or model");
                 }
                 if let Some(color) = &show.artwork_color {
                     check_color(color)?;
@@ -271,11 +271,11 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
             }
             Some(Artwork::Auto) => {
                 if show.artwork_color.is_some() {
-                    bail!("artwork src=\"auto\" kennt keine color");
+                    bail!("artwork src=\"auto\" takes no color");
                 }
                 let prompt = show.artwork_prompt.as_deref().unwrap_or("").trim();
                 if prompt.is_empty() {
-                    bail!("artwork src=\"auto\" braucht ein prompt");
+                    bail!("artwork src=\"auto\" needs a prompt");
                 }
                 if let Some(provider) = &show.artwork_provider {
                     crate::image::check_provider(providers, provider.trim())?;
@@ -288,7 +288,7 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
                     || show.artwork_color.is_some()
                 {
                     bail!(
-                        "artwork: prompt, provider, model und color gibt es nur mit src=\"card\" oder src=\"auto\""
+                        "artwork: prompt, provider, model and color only work with src=\"card\" or src=\"auto\""
                     );
                 }
                 asset(root, artwork)?;
@@ -303,7 +303,7 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
 fn check_output_image(value: &str, output: &str) -> Result<()> {
     if Artwork::parse(value).is_some() {
         bail!(
-            "output image: generierte Cover stehen im show-artwork, nicht in image (card, auto): {output}"
+            "output image: generated covers belong on the show artwork, not on image (card, auto): {output}"
         );
     }
     Ok(())
@@ -313,7 +313,7 @@ fn check_output_image(value: &str, output: &str) -> Result<()> {
 fn check_color(value: &str) -> Result<()> {
     let hex = value.trim().strip_prefix('#');
     if hex.is_none_or(|hex| hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())) {
-        bail!("artwork color ist nicht #rrggbb: {value}");
+        bail!("artwork color is not #rrggbb: {value}");
     }
     Ok(())
 }
@@ -323,12 +323,12 @@ fn asset(root: &Path, value: &str) -> Result<PathBuf> {
     let joined = root.join(&candidate);
     let canonical = joined
         .canonicalize()
-        .with_context(|| format!("Datei fehlt: {value}"))?;
+        .with_context(|| format!("file is missing: {value}"))?;
     if !canonical.starts_with(root) {
-        bail!("Pfad verlässt das Verzeichnis: {value}");
+        bail!("path leaves the directory: {value}");
     }
     if !canonical.is_file() {
-        bail!("kein reguläre Datei: {value}");
+        bail!("not a regular file: {value}");
     }
     Ok(canonical)
 }
@@ -346,10 +346,10 @@ fn duration_of(path: &Path) -> Result<f64> {
         ])
         .arg(path)
         .output()
-        .context("ffprobe nicht ausführbar")?;
+        .context("ffprobe cannot be executed")?;
     if !output.status.success() {
         bail!(
-            "ffprobe scheitert für {}: {}",
+            "ffprobe fails for {}: {}",
             path.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
@@ -363,10 +363,10 @@ fn duration_of(path: &Path) -> Result<f64> {
 fn relative(value: &str) -> Result<PathBuf> {
     let path = Path::new(value);
     if path.is_absolute() {
-        bail!("absoluter Pfad: {value}");
+        bail!("absolute path: {value}");
     }
     if path.components().any(|part| part == Component::ParentDir) {
-        bail!("Pfad mit ..: {value}");
+        bail!("path with ..: {value}");
     }
     Ok(path.to_path_buf())
 }
@@ -374,13 +374,13 @@ fn relative(value: &str) -> Result<PathBuf> {
 fn check_date(value: &str) -> Result<()> {
     let bytes = value.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        bail!("Datum ist nicht JJJJ-MM-TT: {value}");
+        bail!("date is not YYYY-MM-DD: {value}");
     }
-    let year: i32 = value[0..4].parse().context("Datum: Jahr")?;
-    let month: u32 = value[5..7].parse().context("Datum: Monat")?;
-    let day: u32 = value[8..10].parse().context("Datum: Tag")?;
+    let year: i32 = value[0..4].parse().context("date: year")?;
+    let month: u32 = value[5..7].parse().context("date: month")?;
+    let day: u32 = value[8..10].parse().context("date: day")?;
     if !(1..=12).contains(&month) {
-        bail!("Datum: Monat außerhalb 1..12: {value}");
+        bail!("date: month outside 1..12: {value}");
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
     let days = match month {
@@ -391,7 +391,7 @@ fn check_date(value: &str) -> Result<()> {
         _ => unreachable!(),
     };
     if day < 1 || day > days {
-        bail!("Datum: Tag außerhalb des Monats: {value}");
+        bail!("date: day outside the month: {value}");
     }
     Ok(())
 }
@@ -446,7 +446,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("video nur bei mp4"), "{error}");
+        assert!(error.contains("video only in mp4"), "{error}");
     }
 
     #[test]
@@ -459,14 +459,14 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("Video ohne Bild"), "{error}");
+        assert!(error.contains("video without an image"), "{error}");
     }
 
     #[test]
     fn generated_covers_satisfy_the_video_rule_without_a_file() {
         for artwork in [
             r#"<artwork src="card"/>"#,
-            r#"<artwork src="auto" prompt="zwei Mikrofone"/>"#,
+            r#"<artwork src="auto" prompt="two microphones"/>"#,
         ] {
             let document = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
             validate(
@@ -492,7 +492,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string();
-            assert!(error.contains("braucht ein prompt"), "{artwork}: {error}");
+            assert!(error.contains("needs a prompt"), "{artwork}: {error}");
         }
     }
 
@@ -571,7 +571,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("Datei fehlt"), "{error}");
+        assert!(error.contains("file is missing"), "{error}");
     }
 
     #[test]
@@ -588,17 +588,17 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("openrouter"), "{error}");
-        assert!(error.contains("keine Bilder"), "{error}");
+        assert!(error.contains("cannot generate images"), "{error}");
     }
 
     #[test]
     fn an_alias_resolves_through_the_registry_and_unknown_names_are_rejected() {
         let alias = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r#"<artwork src="auto" prompt="x" provider="haus"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="home"/>"#,
         );
         let providers =
-            Providers::from_toml("[providers.haus]\nkind = \"gemini\"\n", &|_| None).unwrap();
+            Providers::from_toml("[providers.home]\nkind = \"gemini\"\n", &|_| None).unwrap();
         validate(
             &crate::parse::parse_episode(&alias).unwrap(),
             &root(),
@@ -617,7 +617,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("unbekannter Anbieter"), "{error}");
+        assert!(error.contains("unknown artwork provider"), "{error}");
         assert!(error.contains("openaii"), "{error}");
     }
 
@@ -641,7 +641,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string();
-            assert!(error.contains("show-artwork"), "{image}: {error}");
+            assert!(error.contains("show artwork"), "{image}: {error}");
         }
     }
 }

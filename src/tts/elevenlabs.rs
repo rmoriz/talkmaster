@@ -99,8 +99,8 @@ mod tests {
     #[test]
     fn body_carries_text_and_model_only() {
         assert_eq!(
-            body(&voice("JBFqnCBsd6RMkjVDRZzb"), "Hallo."),
-            serde_json::json!({"text": "Hallo.", "model_id": "eleven_v4"})
+            body(&voice("JBFqnCBsd6RMkjVDRZzb"), "Hello."),
+            serde_json::json!({"text": "Hello.", "model_id": "eleven_v4"})
         );
     }
 
@@ -138,13 +138,11 @@ mod tests {
     #[test]
     fn a_riff_body_is_converted() {
         if !have_ffmpeg() {
-            eprintln!("übersprungen: kein ffmpeg");
+            eprintln!("skipped: no ffmpeg");
             return;
         }
-        let path = std::env::temp_dir().join(format!(
-            "talkmaster-elevenlabs-{}.wav",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("talkmaster-elevenlabs-{}.wav", std::process::id()));
         let status = std::process::Command::new("ffmpeg")
             .args([
                 "-hide_banner",

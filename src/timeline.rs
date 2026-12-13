@@ -112,7 +112,7 @@ impl<'a> Resolver<'a> {
             return Ok(*value);
         }
         if !self.visiting.insert(path.to_vec()) {
-            bail!("Zeitangaben bilden einen Zyklus bei {path:?}");
+            bail!("timings form a cycle at {path:?}");
         }
         let result = self.compute(path);
         self.visiting.remove(path);
@@ -202,9 +202,9 @@ impl<'a> Resolver<'a> {
                 let index = children
                     .iter()
                     .position(|child| child.id() == Some(id.as_str()))
-                    .with_context(|| format!("endsync nennt kein Kind: {id}"))?;
+                    .with_context(|| format!("endsync names no child: {id}"))?;
                 if matches!(children[index], Node::Bed(_)) {
-                    bail!("endsync darf kein <bed> sein: {id}");
+                    bail!("endsync cannot name a <bed>: {id}");
                 }
                 let child = child_path(path, index);
                 self.resolve(&child)?.1
@@ -225,7 +225,7 @@ impl<'a> Resolver<'a> {
             let child_start = self.start_of(&child)?;
             let bed_end = explicit.unwrap_or(end);
             if bed_end < child_start {
-                bail!("<bed> endet vor seinem Start: {child:?}");
+                bail!("<bed> ends before its start: {child:?}");
             }
             self.place_bed(&child, child_start, bed_end)?;
         }
@@ -239,7 +239,7 @@ impl<'a> Resolver<'a> {
                 if speech.units.len() != speech.unit_files.len()
                     || speech.units.len() != speech.unit_durations.len()
                 {
-                    bail!("speech ist noch nicht synthetisiert");
+                    bail!("speech is not synthesized yet");
                 }
                 let mut cursor = start;
                 for ((unit, file), duration) in speech
@@ -318,14 +318,14 @@ impl<'a> Resolver<'a> {
                 Ok(start + length + pool.gap)
             }
             Node::Chapter(_) => Ok(start),
-            _ => bail!("kein Blatt: {}", node.kind()),
+            _ => bail!("not a leaf: {}", node.kind()),
         }
     }
 
     fn place_bed(&mut self, path: &[usize], start: f64, end: f64) -> Result<()> {
         let node = node_at(&self.episode.timeline, path).clone();
         let Node::Bed(bed) = node else {
-            bail!("place_bed auf {}", node.kind());
+            bail!("place_bed on {}", node.kind());
         };
         let length = (end - start).max(0.0);
         self.clips.push(Clip {
@@ -360,7 +360,7 @@ impl<'a> Resolver<'a> {
                 let target = self
                     .ids
                     .get(id)
-                    .with_context(|| format!("Zeitangabe verweist auf unbekannte id: {id}"))?
+                    .with_context(|| format!("timing refers to an unknown id: {id}"))?
                     .clone();
                 let (begin, end) = self.resolve(&target)?;
                 Ok(match edge {
@@ -389,13 +389,13 @@ impl<'a> Resolver<'a> {
         let parent = &path[..path.len().saturating_sub(1)];
         let parent_start = self.start_of(parent)?;
         match &node.timing().end {
-            None => bail!("kein end gesetzt"),
+            None => bail!("no end set"),
             Some(TimeRef::Offset(offset)) => Ok(parent_start + offset),
             Some(TimeRef::Anchor { id, edge, offset }) => {
                 let target = self
                     .ids
                     .get(id)
-                    .with_context(|| format!("Zeitangabe verweist auf unbekannte id: {id}"))?
+                    .with_context(|| format!("timing refers to an unknown id: {id}"))?
                     .clone();
                 let (begin, end) = self.resolve(&target)?;
                 Ok(match edge {
@@ -471,10 +471,10 @@ impl<'a> Resolver<'a> {
             ])
             .arg(path)
             .output()
-            .context("ffprobe nicht ausführbar")?;
+            .context("ffprobe cannot be executed")?;
         if !output.status.success() {
             bail!(
-                "ffprobe scheitert für {}: {}",
+                "ffprobe fails for {}: {}",
                 path.display(),
                 String::from_utf8_lossy(&output.stderr).trim()
             );
@@ -482,7 +482,7 @@ impl<'a> Resolver<'a> {
         let value: f64 = String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse()
-            .with_context(|| format!("ffprobe ohne Dauer für {}", path.display()))?;
+            .with_context(|| format!("ffprobe without a duration for {}", path.display()))?;
         self.probes.insert(path.to_path_buf(), value);
         Ok(value)
     }
@@ -534,7 +534,7 @@ fn node_at<'a>(node: &'a Node, path: &[usize]) -> &'a Node {
             Node::Seq(container) => &container.children[*index],
             Node::Par(container) => &container.children[*index],
             Node::Ad(ad) => &ad.children[*index],
-            _ => panic!("Pfad führt durch ein Blatt"),
+            _ => panic!("path goes through a leaf"),
         };
     }
     current

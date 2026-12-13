@@ -32,7 +32,7 @@ pub(super) fn generate(
         .as_deref()
         .map(str::trim)
         .filter(|prompt| !prompt.is_empty())
-        .context("artwork src=\"auto\" braucht ein prompt")?;
+        .context("artwork src=\"auto\" needs a prompt")?;
     let provider = show
         .artwork_provider
         .as_deref()
@@ -51,16 +51,16 @@ pub(super) fn generate(
     let key = cache_key(&backend, &model, prompt);
     let path = dir.join(format!("{key}.png"));
     if path.exists() && !force {
-        log::detail(&format!("Bild aus Cache · {key}"));
+        log::detail(&format!("image from cache · {key}"));
         return Ok(path);
     }
     log::detail(&format!(
-        "Bild · {} · {model} · {} chars · {key}",
+        "image · {} · {model} · {} chars · {key}",
         backend.name,
         prompt.chars().count()
     ));
     let bytes = fetch(&backend, &model, prompt)
-        .with_context(|| format!("Bild von {} mit {model}", backend.name))?;
+        .with_context(|| format!("image from {} with {model}", backend.name))?;
     write_image(&path, &bytes)?;
     Ok(path)
 }
@@ -135,17 +135,17 @@ pub(super) fn body_gemini(model: &str, prompt: &str) -> Value {
 }
 
 fn openai_image(response: &[u8]) -> Result<Vec<u8>> {
-    let json: Value = serde_json::from_slice(response).context("OpenAI-Antwort ist kein JSON")?;
+    let json: Value = serde_json::from_slice(response).context("OpenAI response is not JSON")?;
     let data = json
         .pointer("/data/0/b64_json")
         .and_then(Value::as_str)
-        .context("OpenAI-Antwort ohne Bilddaten")?;
+        .context("OpenAI response without image data")?;
     decode(data, "OpenAI")
 }
 
 fn gemini_image(response: &[u8]) -> Result<Vec<u8>> {
-    let json: Value = serde_json::from_slice(response).context("Gemini-Antwort ist kein JSON")?;
-    let data = gemini_data(&json).context("Gemini-Antwort ohne Bild")?;
+    let json: Value = serde_json::from_slice(response).context("Gemini response is not JSON")?;
+    let data = gemini_data(&json).context("Gemini response without an image")?;
     decode(data, "Gemini")
 }
 
@@ -174,9 +174,9 @@ fn gemini_data(json: &Value) -> Option<&str> {
 fn decode(data: &str, name: &str) -> Result<Vec<u8>> {
     let bytes = STANDARD
         .decode(data)
-        .with_context(|| format!("{name}-Bild ist kein Base64"))?;
+        .with_context(|| format!("{name} image is not Base64"))?;
     if bytes.is_empty() {
-        bail!("{name}-Antwort ohne Bilddaten");
+        bail!("{name} response without image data");
     }
     Ok(bytes)
 }
@@ -184,9 +184,9 @@ fn decode(data: &str, name: &str) -> Result<Vec<u8>> {
 fn write_image(path: &Path, bytes: &[u8]) -> Result<()> {
     let partial = path.with_extension(format!("{}.tmp.png", std::process::id()));
     std::fs::write(&partial, bytes)
-        .with_context(|| format!("kann Bild nicht schreiben: {}", partial.display()))?;
+        .with_context(|| format!("cannot write image: {}", partial.display()))?;
     std::fs::rename(&partial, path)
-        .with_context(|| format!("kann Bild nicht ablegen: {}", path.display()))?;
+        .with_context(|| format!("cannot store image: {}", path.display()))?;
     Ok(())
 }
 
@@ -205,9 +205,9 @@ mod tests {
 
     #[test]
     fn openai_body_omits_response_format_but_compatible_keeps_it() {
-        let openai = body_openai(Kind::OpenAi, "gpt-image-2.5-flare", "zwei Mikrofone");
+        let openai = body_openai(Kind::OpenAi, "gpt-image-2.5-flare", "two microphones");
         assert_eq!(openai["model"], "gpt-image-2.5-flare");
-        assert_eq!(openai["prompt"], "zwei Mikrofone");
+        assert_eq!(openai["prompt"], "two microphones");
         assert_eq!(openai["n"], 1);
         assert_eq!(openai["size"], "1024x1024");
         assert!(openai.get("response_format").is_none(), "{openai}");
@@ -215,7 +215,7 @@ mod tests {
         let compatible = body_openai(
             Kind::OpenAiCompatible,
             "gpt-image-2.5-flare",
-            "zwei Mikrofone",
+            "two microphones",
         );
         assert_eq!(compatible["response_format"], "b64_json");
     }
@@ -229,7 +229,7 @@ mod tests {
             openai_image(missing)
                 .unwrap_err()
                 .to_string()
-                .contains("ohne Bilddaten")
+                .contains("without image data")
         );
         let empty = br#"{"data":[{"b64_json":""}]}"#;
         assert!(openai_image(empty).is_err());
@@ -237,10 +237,10 @@ mod tests {
 
     #[test]
     fn gemini_body_asks_for_a_square_image() {
-        let body = body_gemini("gemini-nano-banana-3", "zwei Mikrofone");
+        let body = body_gemini("gemini-nano-banana-3", "two microphones");
         assert_eq!(body["model"], "gemini-nano-banana-3");
         assert_eq!(body["input"][0]["type"], "text");
-        assert_eq!(body["input"][0]["text"], "zwei Mikrofone");
+        assert_eq!(body["input"][0]["text"], "two microphones");
         assert_eq!(body["response_format"]["type"], "image");
         assert_eq!(body["response_format"]["aspect_ratio"], "1:1");
         assert_eq!(body["response_format"]["image_size"], "2K");
@@ -261,7 +261,7 @@ mod tests {
             gemini_image(missing)
                 .unwrap_err()
                 .to_string()
-                .contains("ohne Bild")
+                .contains("without an image")
         );
     }
 
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(here.len(), 16);
         assert_ne!(here, {
             key(&[
-                "andere-version",
+                "other-version",
                 Artwork::Auto.as_str(),
                 Kind::OpenAi.as_str(),
                 "https://api.openai.com/v1",

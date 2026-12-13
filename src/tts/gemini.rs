@@ -52,22 +52,22 @@ pub fn inline_audio(json: &Value) -> Result<&str> {
                 .iter()
                 .find_map(|part| part.pointer("/inlineData/data")?.as_str())
         })
-        .context("Gemini-Antwort ohne Audio")
+        .context("Gemini response without audio")
 }
 
 /// The response body to PCM. A WAV reply is levelled to the mix rate; anything
 /// else is taken as 24 kHz mono 16-bit little-endian, which is what a model
 /// without WAV support returns.
 pub fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
-    let json: Value = serde_json::from_slice(bytes).context("Gemini-Antwort ist kein JSON")?;
+    let json: Value = serde_json::from_slice(bytes).context("Gemini response is not JSON")?;
     let data = inline_audio(&json)?;
     let pcm = STANDARD
         .decode(data)
-        .context("Gemini-Audio ist kein Base64")?;
+        .context("Gemini audio is not Base64")?;
     // An empty payload would otherwise become a silent 44-byte WAV that the
     // cache keeps forever.
     if pcm.is_empty() {
-        bail!("Gemini-Antwort ohne Audio");
+        bail!("Gemini response without audio");
     }
     if openai::needs_conversion(&pcm) {
         to_mix_rate(&pcm)
@@ -97,13 +97,13 @@ mod tests {
     fn body_asks_for_wav_and_the_named_voice() {
         let body = body(
             &voice("gemini-3.8-flash-tts", "Kore"),
-            "Hallo.",
-            Some("ruhig"),
+            "Hello.",
+            Some("calm"),
         );
-        assert_eq!(body["contents"][0]["parts"][0]["text"], "Hallo.");
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "Hello.");
         assert_eq!(
             body["contents"][0]["parts"][0]["speech_metadata"]["style"],
-            "ruhig"
+            "calm"
         );
         assert_eq!(body["generationConfig"]["responseModalities"][0], "AUDIO");
         assert_eq!(
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn speech_metadata_is_omitted_without_style() {
-        let body = body(&voice("gemini-3.8-flash-tts", "Kore"), "Hallo.", None);
+        let body = body(&voice("gemini-3.8-flash-tts", "Kore"), "Hello.", None);
         assert!(
             body["contents"][0]["parts"][0]
                 .get("speech_metadata")
@@ -167,7 +167,7 @@ mod tests {
         let bytes = serde_json::to_vec(&json).unwrap();
         let error = decode(&bytes).unwrap_err();
         assert!(
-            error.to_string().contains("Gemini-Antwort ohne Audio"),
+            error.to_string().contains("Gemini response without audio"),
             "{error}"
         );
     }

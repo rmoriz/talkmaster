@@ -216,8 +216,12 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             docker run --rm --platform "$platform" "$tag" --version
             docker run --rm --platform "$platform" --entrypoint ffprobe "$tag" -version >/dev/null
-            docker run --rm --platform "$platform" --entrypoint sh "$tag" \
-              -c 'test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+            docker run --rm --platform "$platform" --entrypoint sh "$tag" -c '
+              test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf &&
+              test -f /usr/share/licenses/talkmaster/FFMPEG.md &&
+              ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 &&
+              ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame
+            '
           done
       - name: promote
         run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"

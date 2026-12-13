@@ -4,11 +4,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      cleanup_dry_run:
-        description: Report what the image cleanup would delete
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -238,4 +233,3 @@ jobs:
           exclude-tags: latest
           older-than: 7 days
           validate: true
-          dry-run: ${{ inputs.cleanup_dry_run }}

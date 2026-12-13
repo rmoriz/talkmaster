@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      cleanup_dry_run:
+        description: Report what the image cleanup would delete
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -214,3 +219,12 @@ jobs:
           docker run --rm --platform linux/amd64 --entrypoint ffprobe "$tag" -version
       - name: promote
         run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"
+      - name: prune untagged
+        uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          package: talkmaster
+          delete-untagged: true
+          exclude-tags: latest
+          older-than: 7 days
+          validate: true
+          dry-run: ${{ inputs.cleanup_dry_run }}

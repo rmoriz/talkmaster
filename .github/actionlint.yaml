@@ -1,0 +1,6 @@
+# `ubuntu-26.04` is a current GitHub-hosted runner label; actionlint's bundled
+# list predates it. Declaring it here keeps `actionlint` green until the tool
+# catches up.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

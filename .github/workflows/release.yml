@@ -109,7 +109,7 @@ jobs:
       - name: checksums
         run: |
           cd dist
-          for name in linux-x86_64 macos-aarch64 macos-x86_64 windows-x86_64; do
+          for name in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 windows-x86_64; do
             ls "talkmaster-$name".* >/dev/null 2>&1 || { echo "fehlt: talkmaster-$name"; exit 1; }
           done
           sha256sum talkmaster-* > SHA256SUMS
@@ -141,8 +141,6 @@ jobs:
           - \`SHA256SUMS\`
 
           Verify with \`sha256sum -c SHA256SUMS\`.
-
-          Container: \`ghcr.io/rmoriz/talkmaster:latest\`
 
           Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY
           EOF
@@ -208,15 +206,19 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             --build-arg REVISION="$GITHUB_SHA" \
             --tag "$IMAGE:sha-${GITHUB_SHA::7}" \
+            --provenance=false \
             --push \
             --file Dockerfile \
             image
       - name: smoke
         run: |
           tag="$IMAGE:sha-${GITHUB_SHA::7}"
-          docker run --rm --platform linux/amd64 "$tag" --version
-          docker run --rm --platform linux/arm64 "$tag" --version
-          docker run --rm --platform linux/amd64 --entrypoint ffprobe "$tag" -version
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "$tag" --version
+            docker run --rm --platform "$platform" --entrypoint ffprobe "$tag" -version >/dev/null
+            docker run --rm --platform "$platform" --entrypoint sh "$tag" \
+              -c 'test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+          done
       - name: promote
         run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"
       - name: prune untagged

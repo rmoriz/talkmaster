@@ -58,11 +58,12 @@ docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY \
   ghcr.io/rmoriz/talkmaster:latest render episode.xml
 ```
 
-`latest` moves only after both architectures pass a smoke test; a `sha-<commit>`
-tag pins one build. Untagged versions older than seven days are pruned after
-each release. The package is private on first publish: make it public in the
-package settings, and grant the repository Admin under "Manage Actions access"
-so the cleanup can delete versions.
+`latest` moves only after both architectures pass a smoke test. A
+`sha-<commit>` tag names one build, but it is published before that test runs —
+prefer `latest`, or a `sha` tag from a green run. Untagged versions older than
+seven days are pruned after each release. The package is private on first
+publish: make it public in the package settings, and grant the repository Admin
+under "Manage Actions access" so the cleanup can delete versions.
 
 ## Usage
 

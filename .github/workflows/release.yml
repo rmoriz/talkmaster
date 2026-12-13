@@ -144,6 +144,7 @@ jobs:
           if ! gh release view latest >/dev/null 2>&1; then
             gh release create latest --title "Latest build" --notes-file notes.md
           fi
+          gh release edit latest --draft=false --prerelease=false
           gh release upload latest dist/talkmaster-* dist/SHA256SUMS --clobber
           gh release edit latest --notes-file notes.md --latest
 

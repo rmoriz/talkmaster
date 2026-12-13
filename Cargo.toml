@@ -22,3 +22,9 @@ toml = "1.2.3"
 [[bin]]
 name = "talkmaster"
 path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

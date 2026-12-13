@@ -46,7 +46,7 @@ pub fn build(episode: &Episode, providers: &Providers) -> Vec<Entry> {
                 _ => None,
             },
             model: match variant {
-                Some(Artwork::Auto) => Some(image::model_label(&episode.show, providers)),
+                Some(Artwork::Auto) => image::model_label(&episode.show),
                 _ => None,
             },
         });
@@ -201,7 +201,7 @@ mod tests {
     fn generated_covers_are_reported_with_their_variant() {
         let auto = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
-            r#"<artwork src="auto" prompt="two microphones"/>"#,
+            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare"/>"#,
         );
         let entries = build(&parse_episode(&auto).unwrap(), &Providers::default());
         let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
@@ -213,22 +213,22 @@ mod tests {
 
         let gemini = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
-            r#"<artwork src="auto" prompt="x" provider="gemini"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="gemini" model="gemini-nano-banana-3"/>"#,
         );
         let entries = build(&parse_episode(&gemini).unwrap(), &Providers::default());
         let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
         assert_eq!(artwork.model.as_deref(), Some("gemini-nano-banana-3"));
 
-        // A provider entry decides the model default through its kind, not its name.
+        // The model is what the document names, whatever the provider is.
         let alias = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,
-            r#"<artwork src="auto" prompt="x" provider="haus"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="haus" model="custom-model"/>"#,
         );
         let providers =
             Providers::from_toml("[providers.haus]\nkind = \"gemini\"\n", &|_| None).unwrap();
         let entries = build(&parse_episode(&alias).unwrap(), &providers);
         let artwork = entries.iter().find(|e| e.kind == "artwork").unwrap();
-        assert_eq!(artwork.model.as_deref(), Some("gemini-nano-banana-3"));
+        assert_eq!(artwork.model.as_deref(), Some("custom-model"));
 
         let card = DOC.replace(
             r#"<artwork src="art.png" credit="Cover by A" copyright="CC BY 4.0"/>"#,

@@ -14,7 +14,7 @@ use crate::tts;
 use crate::tts::config::{Backend, Kind};
 use crate::tts::request;
 
-use super::{DEFAULT_PROVIDER, GEMINI_MODEL, OPENAI_MODEL, OPENROUTER_MODEL, check_kind, key};
+use super::{DEFAULT_PROVIDER, check_kind, key};
 
 const GEMINI_REVISION: &str = "2026-05-20";
 /// Bumped when a request or response shape changes, so stale covers are not
@@ -47,7 +47,7 @@ pub(super) fn generate(
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| default_model(backend.kind).to_string());
+        .context("artwork src=\"auto\" needs a model")?;
     let key = cache_key(&backend, &model, prompt);
     let path = dir.join(format!("{key}.png"));
     if path.exists() && !force {
@@ -74,14 +74,6 @@ pub(super) fn cache_key(backend: &Backend, model: &str, prompt: &str) -> String 
         model,
         prompt,
     ])
-}
-
-fn default_model(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Gemini => GEMINI_MODEL,
-        Kind::OpenRouter => OPENROUTER_MODEL,
-        _ => OPENAI_MODEL,
-    }
 }
 
 fn fetch(backend: &Backend, model: &str, prompt: &str) -> Result<Vec<u8>> {

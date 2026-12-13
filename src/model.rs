@@ -43,7 +43,7 @@ pub struct Show {
     pub artwork_prompt: Option<String>,
     /// Provider override for `src="auto"`; default `openai`.
     pub artwork_provider: Option<String>,
-    /// Model override for `src="auto"`; the default depends on the provider.
+    /// Image model for `src="auto"`; required, because names change often.
     pub artwork_model: Option<String>,
     /// Card background as `#rrggbb`; default `#80C460`.
     pub artwork_color: Option<String>,

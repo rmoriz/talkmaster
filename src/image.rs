@@ -17,9 +17,6 @@ use crate::tts;
 use crate::tts::config::{Kind, Providers};
 
 pub const DEFAULT_PROVIDER: &str = "openai";
-pub const OPENAI_MODEL: &str = "gpt-image-2.5-flare";
-pub const GEMINI_MODEL: &str = "gemini-nano-banana-3";
-pub const OPENROUTER_MODEL: &str = "openai/gpt-image-2.6-flare";
 
 /// Produce the cover the document asks for and store its path in
 /// `episode.show.artwork`. A file-backed artwork, or none at all, is left alone.
@@ -71,28 +68,14 @@ fn check_kind(kind: Kind, name: &str) -> Result<()> {
     }
 }
 
-/// The model an `auto` cover would use, from the attributes and the provider
-/// registry. The default depends on the resolved kind, not on the name.
-pub fn model_label(show: &Show, providers: &Providers) -> String {
-    if let Some(model) = show
-        .artwork_model
+/// The model named on the artwork. There is no default: image model names
+/// change too often to pin one in the renderer.
+pub fn model_label(show: &Show) -> Option<String> {
+    show.artwork_model
         .as_deref()
         .map(str::trim)
         .filter(|model| !model.is_empty())
-    {
-        return model.to_string();
-    }
-    let provider = show
-        .artwork_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|provider| !provider.is_empty())
-        .unwrap_or(DEFAULT_PROVIDER);
-    match providers.kind(provider) {
-        Some(Kind::Gemini) => GEMINI_MODEL.to_string(),
-        Some(Kind::OpenRouter) => OPENROUTER_MODEL.to_string(),
-        _ => OPENAI_MODEL.to_string(),
-    }
+        .map(str::to_string)
 }
 
 fn images_dir(root: &Path) -> PathBuf {
@@ -165,6 +148,7 @@ mod tests {
     fn auto_episode(prompt: &str) -> Episode {
         let mut episode = episode("auto");
         episode.show.artwork_prompt = Some(prompt.to_string());
+        episode.show.artwork_model = Some("gpt-image-2.5-flare".to_string());
         episode
     }
 
@@ -181,22 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn models_follow_the_resolved_provider_kind() {
-        let providers = crate::tts::config::Providers::from_toml(
-            "[providers.house]\nkind = \"gemini\"\n",
-            &|_| None,
-        )
-        .unwrap();
+    fn the_model_comes_from_the_attribute() {
         let mut show = episode("auto").show;
-        assert_eq!(model_label(&show, &providers), OPENAI_MODEL);
-        show.artwork_provider = Some("gemini".to_string());
-        assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
-        show.artwork_provider = Some("house".to_string());
-        assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
-        show.artwork_provider = Some("openrouter".to_string());
-        assert_eq!(model_label(&show, &providers), OPENROUTER_MODEL);
-        show.artwork_model = Some("custom-model".to_string());
-        assert_eq!(model_label(&show, &providers), "custom-model");
+        assert_eq!(model_label(&show), None);
+        show.artwork_model = Some("  openai/gpt-image-2.6-flare  ".to_string());
+        assert_eq!(
+            model_label(&show),
+            Some("openai/gpt-image-2.6-flare".to_string())
+        );
     }
 
     #[test]
@@ -385,7 +361,7 @@ mod tests {
         let backend = config.providers.resolve("local").unwrap();
         let expected = images_dir(&root).join(format!(
             "{}.png",
-            remote::cache_key(&backend, OPENAI_MODEL, "two microphones")
+            remote::cache_key(&backend, "gpt-image-2.5-flare", "two microphones")
         ));
         assert_eq!(backend.kind, Kind::OpenAiCompatible);
         std::fs::create_dir_all(expected.parent().unwrap()).unwrap();

@@ -312,11 +312,10 @@ SFNS), DejaVuSans/LiberationSans on Linux, or `C:\Windows\Fonts\arial.ttf`.
 collections); when no readable font exists, `check` fails and names that
 variable. ffmpeg only encodes the finished frame to PNG.
 
-`src="auto"` sends a prompt to an image model. `prompt` is required; `provider`
-defaults to `openai` and `model` to `gpt-image-2.5-flare`,
-`gemini-nano-banana-3` when the provider resolves to the Gemini kind, or
-`openai/gpt-image-2.6-flare` for OpenRouter. Supported kinds are `openai`,
-`openai-compatible`, `gemini`, and `openrouter`; `silent` cannot generate
+`src="auto"` sends a prompt to an image model. `prompt` and `model` are
+required; there is no default model, because image model names change too
+often. `provider` defaults to `openai` and accepts `openai`,
+`openai-compatible`, `gemini`, or `openrouter`; `silent` cannot generate
 images, and `check` resolves names through `talkmaster.toml` (a valid alias or
 shadowed built-in) and rejects unknown providers. Credentials come from the
 provider registry above, and keys stay lazy: `check` and a cached render need

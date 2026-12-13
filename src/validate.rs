@@ -277,6 +277,10 @@ fn check_show_paths(episode: &Episode, root: &Path, providers: &Providers) -> Re
                 if prompt.is_empty() {
                     bail!("artwork src=\"auto\" needs a prompt");
                 }
+                let model = show.artwork_model.as_deref().unwrap_or("").trim();
+                if model.is_empty() {
+                    bail!("artwork src=\"auto\" needs a model");
+                }
                 if let Some(provider) = &show.artwork_provider {
                     crate::image::check_provider(providers, provider.trim())?;
                 }
@@ -466,7 +470,7 @@ mod tests {
     fn generated_covers_satisfy_the_video_rule_without_a_file() {
         for artwork in [
             r#"<artwork src="card"/>"#,
-            r#"<artwork src="auto" prompt="two microphones"/>"#,
+            r#"<artwork src="auto" prompt="two microphones" model="gpt-image-2.5-flare"/>"#,
         ] {
             let document = DOCUMENT.replace("<artwork src=\"cover.png\"/>", artwork);
             validate(
@@ -476,6 +480,22 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{artwork}: {error}"));
         }
+    }
+
+    #[test]
+    fn auto_needs_a_model_because_names_change() {
+        let broken = DOCUMENT.replace(
+            "<artwork src=\"cover.png\"/>",
+            r#"<artwork src="auto" prompt="x"/>"#,
+        );
+        let error = validate(
+            &crate::parse::parse_episode(&broken).unwrap(),
+            &root(),
+            &Providers::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("needs a model"), "{error}");
     }
 
     #[test]
@@ -578,7 +598,7 @@ mod tests {
     fn an_image_kind_that_cannot_generate_is_rejected_without_a_key() {
         let broken = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r#"<artwork src="auto" prompt="x" provider="silent"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="silent" model="m"/>"#,
         );
         let error = validate(
             &crate::parse::parse_episode(&broken).unwrap(),
@@ -595,7 +615,7 @@ mod tests {
     fn an_alias_resolves_through_the_registry_and_unknown_names_are_rejected() {
         let alias = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r#"<artwork src="auto" prompt="x" provider="home"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="home" model="m"/>"#,
         );
         let providers =
             Providers::from_toml("[providers.home]\nkind = \"gemini\"\n", &|_| None).unwrap();
@@ -608,7 +628,7 @@ mod tests {
 
         let typo = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r#"<artwork src="auto" prompt="x" provider="openaii"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="openaii" model="m"/>"#,
         );
         let error = validate(
             &crate::parse::parse_episode(&typo).unwrap(),

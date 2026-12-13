@@ -58,6 +58,10 @@ docker run --rm -v "$PWD:/work" -e OPENAI_API_KEY \
   ghcr.io/rmoriz/talkmaster:latest render episode.xml
 ```
 
+The image is about 520 MB and contains a statically linked FFmpeg 9.1
+(GPLv3), so no host packages are needed. The ffmpeg build and licence notice
+live at `/usr/share/licenses/talkmaster/FFMPEG.md`.
+
 `latest` moves only after both architectures pass a smoke test. A
 `sha-<commit>` tag names one build, but it is published before that test runs —
 prefer `latest`, or a `sha` tag from a green run. Untagged versions older than

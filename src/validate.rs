@@ -578,7 +578,7 @@ mod tests {
     fn an_image_kind_that_cannot_generate_is_rejected_without_a_key() {
         let broken = DOCUMENT.replace(
             "<artwork src=\"cover.png\"/>",
-            r#"<artwork src="auto" prompt="x" provider="openrouter"/>"#,
+            r#"<artwork src="auto" prompt="x" provider="silent"/>"#,
         );
         let error = validate(
             &crate::parse::parse_episode(&broken).unwrap(),
@@ -587,7 +587,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("openrouter"), "{error}");
+        assert!(error.contains("silent"), "{error}");
         assert!(error.contains("cannot generate images"), "{error}");
     }
 

@@ -23,9 +23,10 @@ There are two variants:
   prompt from the show name produces arbitrary covers; the author writes it.
   A card needs no prompt.
 - **`provider` and `model` are optional for `auto`.** Defaults: `openai` /
-  `gpt-image-2.5-flare`, and for `gemini` / `gemini-nano-banana-3`.
-- **Supported kinds for `auto`:** `openai`, `openai-compatible`, `gemini`.
-  `silent` and `openrouter` cannot generate images and are a `check` error.
+  `gpt-image-2.5-flare`, `gemini` / `gemini-nano-banana-3`, and `openrouter` /
+  `openai/gpt-image-2.6-flare`.
+- **Supported kinds for `auto`:** `openai`, `openai-compatible`, `gemini`, and
+  `openrouter`. `silent` cannot generate images and is a `check` error.
   Anthropic has no image API.
 - **Card: square 1400×1400**, solid background `#80C460` unless
   `color="#rrggbb"` is given, centred show title wrapped to at most four lines
@@ -150,9 +151,27 @@ Find the first `steps[]` entry of type `model_output` with a `content[]` block
 of type `image`, take its `data`; fall back to `output_image.data`.
 Authentication is the existing `x-goog-api-key`.
 
-Both responses are base64 image bytes. Write them as `.png`; if the payload is
-JPEG the file name is still `.png` but consumers embed bytes, not names, and
-ffmpeg sniffs by content.
+OpenRouter:
+
+```
+POST {base}/images
+{
+  "model": "<model>",
+  "prompt": "<prompt>",
+  "n": 1,
+  "aspect_ratio": "1:1",
+  "response_format": "b64_json"
+}
+```
+
+Read `data[0].b64_json`; the shape is the OpenAI one. `aspect_ratio` is the
+sizing field every OpenRouter image family understands; the request asks for
+inline base64 rather than a signed URL. Authentication is the existing
+`Authorization: Bearer` with `OPENROUTER_API_KEY`.
+
+All three responses are base64 image bytes. Write them as `.png`; if the
+payload is JPEG the file name is still `.png` but consumers embed bytes, not
+names, and ffmpeg sniffs by content.
 
 ## Behaviour
 

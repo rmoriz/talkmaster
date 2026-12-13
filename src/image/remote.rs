@@ -14,7 +14,7 @@ use crate::tts;
 use crate::tts::config::{Backend, Kind};
 use crate::tts::request;
 
-use super::{DEFAULT_PROVIDER, GEMINI_MODEL, OPENAI_MODEL, check_kind, key};
+use super::{DEFAULT_PROVIDER, GEMINI_MODEL, OPENAI_MODEL, OPENROUTER_MODEL, check_kind, key};
 
 const GEMINI_REVISION: &str = "2026-05-20";
 /// Bumped when a request or response shape changes, so stale covers are not
@@ -79,6 +79,7 @@ pub(super) fn cache_key(backend: &Backend, model: &str, prompt: &str) -> String 
 fn default_model(kind: Kind) -> &'static str {
     match kind {
         Kind::Gemini => GEMINI_MODEL,
+        Kind::OpenRouter => OPENROUTER_MODEL,
         _ => OPENAI_MODEL,
     }
 }
@@ -96,6 +97,17 @@ fn fetch(backend: &Backend, model: &str, prompt: &str) -> Result<Vec<u8>> {
                 request::IMAGE,
             )?;
             gemini_image(&response)
+        }
+        Kind::OpenRouter => {
+            let endpoint = format!("{}/images", backend.base_url);
+            let response = request::send_once(
+                &endpoint,
+                auth,
+                &[],
+                &body_openrouter(model, prompt),
+                request::IMAGE,
+            )?;
+            b64_image(&response, "OpenRouter")
         }
         _ => {
             let endpoint = format!("{}/images/generations", backend.base_url);
@@ -134,13 +146,31 @@ pub(super) fn body_gemini(model: &str, prompt: &str) -> Value {
     })
 }
 
+/// OpenRouter's own image route: a square image, inline base64. It passes the
+/// model through to the routing layer; `aspect_ratio` is the only sizing field
+/// every supported family understands.
+pub(super) fn body_openrouter(model: &str, prompt: &str) -> Value {
+    json!({
+        "model": model,
+        "prompt": prompt,
+        "n": 1,
+        "aspect_ratio": "1:1",
+        "response_format": "b64_json",
+    })
+}
+
 fn openai_image(response: &[u8]) -> Result<Vec<u8>> {
-    let json: Value = serde_json::from_slice(response).context("OpenAI response is not JSON")?;
+    b64_image(response, "OpenAI")
+}
+
+fn b64_image(response: &[u8], name: &str) -> Result<Vec<u8>> {
+    let json: Value =
+        serde_json::from_slice(response).with_context(|| format!("{name} response is not JSON"))?;
     let data = json
         .pointer("/data/0/b64_json")
         .and_then(Value::as_str)
-        .context("OpenAI response without image data")?;
-    decode(data, "OpenAI")
+        .with_context(|| format!("{name} response without image data"))?;
+    decode(data, name)
 }
 
 fn gemini_image(response: &[u8]) -> Result<Vec<u8>> {
@@ -244,6 +274,22 @@ mod tests {
         assert_eq!(body["response_format"]["type"], "image");
         assert_eq!(body["response_format"]["aspect_ratio"], "1:1");
         assert_eq!(body["response_format"]["image_size"], "2K");
+    }
+
+    #[test]
+    fn openrouter_body_is_square_and_inline() {
+        let body = body_openrouter("openai/gpt-image-2.6-flare", "two microphones");
+        assert_eq!(body["model"], "openai/gpt-image-2.6-flare");
+        assert_eq!(body["prompt"], "two microphones");
+        assert_eq!(body["n"], 1);
+        assert_eq!(body["aspect_ratio"], "1:1");
+        assert_eq!(body["response_format"], "b64_json");
+    }
+
+    #[test]
+    fn openrouter_response_decodes_like_the_openai_shape() {
+        let response = br#"{"created":1,"data":[{"b64_json":"aGk=","media_type":"image/png"}]}"#;
+        assert_eq!(b64_image(response, "OpenRouter").unwrap(), b"hi".to_vec());
     }
 
     #[test]

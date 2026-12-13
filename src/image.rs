@@ -19,6 +19,7 @@ use crate::tts::config::{Kind, Providers};
 pub const DEFAULT_PROVIDER: &str = "openai";
 pub const OPENAI_MODEL: &str = "gpt-image-2.5-flare";
 pub const GEMINI_MODEL: &str = "gemini-nano-banana-3";
+pub const OPENROUTER_MODEL: &str = "openai/gpt-image-2.6-flare";
 
 /// Produce the cover the document asks for and store its path in
 /// `episode.show.artwork`. A file-backed artwork, or none at all, is left alone.
@@ -62,9 +63,9 @@ pub fn check_provider(providers: &Providers, name: &str) -> Result<()> {
 
 fn check_kind(kind: Kind, name: &str) -> Result<()> {
     match kind {
-        Kind::OpenAi | Kind::OpenAiCompatible | Kind::Gemini => Ok(()),
+        Kind::OpenAi | Kind::OpenAiCompatible | Kind::Gemini | Kind::OpenRouter => Ok(()),
         _ => bail!(
-            "provider {name} ({}) cannot generate images; use openai, openai-compatible or gemini",
+            "provider {name} ({}) cannot generate images; use openai, openai-compatible, gemini or openrouter",
             kind.as_str()
         ),
     }
@@ -89,6 +90,7 @@ pub fn model_label(show: &Show, providers: &Providers) -> String {
         .unwrap_or(DEFAULT_PROVIDER);
     match providers.kind(provider) {
         Some(Kind::Gemini) => GEMINI_MODEL.to_string(),
+        Some(Kind::OpenRouter) => OPENROUTER_MODEL.to_string(),
         _ => OPENAI_MODEL.to_string(),
     }
 }
@@ -191,8 +193,16 @@ mod tests {
         assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
         show.artwork_provider = Some("house".to_string());
         assert_eq!(model_label(&show, &providers), GEMINI_MODEL);
+        show.artwork_provider = Some("openrouter".to_string());
+        assert_eq!(model_label(&show, &providers), OPENROUTER_MODEL);
         show.artwork_model = Some("custom-model".to_string());
         assert_eq!(model_label(&show, &providers), "custom-model");
+    }
+
+    #[test]
+    fn openrouter_can_generate_images() {
+        assert!(check_kind(Kind::OpenRouter, "openrouter").is_ok());
+        assert!(check_kind(Kind::Silent, "silent").is_err());
     }
 
     #[test]
@@ -342,13 +352,10 @@ mod tests {
         assert!(check_provider(&providers, "local").is_ok());
         assert!(check_provider(&providers, "openai").is_ok());
         assert!(check_provider(&providers, "gemini").is_ok());
+        assert!(check_provider(&providers, "openrouter").is_ok());
         let error = check_provider(&providers, "copy").unwrap_err().to_string();
         assert!(error.contains("copy"), "{error}");
         assert!(error.contains("cannot generate images"), "{error}");
-        let error = check_provider(&providers, "openrouter")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("openrouter"), "{error}");
         let error = check_provider(&providers, "openaii")
             .unwrap_err()
             .to_string();

@@ -38,9 +38,15 @@ pub fn body(voice: &Voice, text: &str) -> Value {
 }
 
 pub fn synthesize(backend: &Backend, voice: &Voice, text: &str) -> Result<Vec<u8>> {
-    let url = request_url(&backend.base_url, &voice.name);
+    let url = url_for(backend, voice);
     let bytes = request::post_json(&url, backend.auth_header()?, &body(voice, text))?;
     as_pcm(&bytes)
+}
+
+/// The document's `name` is the voice ID; `voice.id` is the PODML id of the
+/// voice element and must never reach the URL.
+fn url_for(backend: &Backend, voice: &Voice) -> String {
+    request_url(&backend.base_url, &voice.name)
 }
 
 /// The body is raw PCM. A RIFF header means a proxy or the API answered with a
@@ -102,6 +108,22 @@ mod tests {
     fn raw_pcm_passes_through() {
         let pcm = vec![1u8, 2, 3, 4];
         assert_eq!(as_pcm(&pcm).unwrap(), pcm);
+    }
+
+    #[test]
+    fn url_for_uses_the_voice_name_not_the_id() {
+        let backend = crate::tts::config::Backend {
+            kind: crate::tts::config::Kind::ElevenLabs,
+            name: "elevenlabs".into(),
+            base_url: "https://api.elevenlabs.io/v1".into(),
+            key: crate::tts::config::ApiKey::None,
+        };
+        let mut spoken = voice("JBFqnCBsd6RMkjVDRZzb");
+        spoken.id = "not-the-voice-id".into();
+        assert_eq!(
+            url_for(&backend, &spoken),
+            "https://api.elevenlabs.io/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb?output_format=pcm_24000"
+        );
     }
 
     fn have_ffmpeg() -> bool {

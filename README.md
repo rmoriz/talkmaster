@@ -330,7 +330,9 @@ answer is levelled to 24 kHz mono before it reaches the cache.
 ### Mixing
 
 Voices, music/effects, and beds are mixed as separate buses. Beds duck under
-voice using a sidechain compressor. Fades, gains, trims, and playback speed are
+voice using a sidechain compressor whose release is 120 ms: a bed that outlives
+the last voice by only half a second has to be back at its own gain before its
+fade-out, or the ending stays inaudible. Fades, gains, trims, and playback speed are
 applied per clip. A bed with `loop="true"` is prepared once: its file is
 crossfaded against itself by 20 ms, so the seam is click-free, and the result is
 read without an end and cut at the bed's resolved length. The result is

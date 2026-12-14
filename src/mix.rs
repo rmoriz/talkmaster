@@ -375,6 +375,13 @@ where
     Ok(rendered)
 }
 
+/// Duck the bed under the voice. The release is short on purpose: a bed that
+/// outlives the last voice by a fraction of a second must be back at its own
+/// gain before its fade-out starts, or the ending stays inaudible.
+fn duck_filter(bus: &str, side: &str) -> String {
+    format!("{bus}{side}sidechaincompress=threshold=0.05:ratio=6:attack=20:release=120[out]")
+}
+
 fn mix_window(
     placed: &[(PathBuf, String, bool)],
     window: (f64, f64),
@@ -405,9 +412,7 @@ fn mix_window(
         filters.push(format!(
             "[{input}:a]apad=whole_dur={length},atrim=0:{length},asetpts=PTS-STARTPTS[side]"
         ));
-        filters.push(format!(
-            "{bus}[side]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=600[out]"
-        ));
+        filters.push(duck_filter(&bus, "[side]"));
     } else {
         filters.push(format!("{bus}anull[busout]"));
     }
@@ -727,5 +732,12 @@ mod tests {
         looped.loop_ = true;
         assert!(place(&looped, (0.0, 120.0)).unwrap().1);
         assert!(!place(&source(0.0, 20.0), (0.0, 120.0)).unwrap().1);
+    }
+
+    #[test]
+    fn the_duck_releases_before_a_short_tail_ends() {
+        let filter = duck_filter("[bus]", "[side]");
+        assert!(filter.contains("release=120"), "{filter}");
+        assert!(!filter.contains("release=600"), "{filter}");
     }
 }

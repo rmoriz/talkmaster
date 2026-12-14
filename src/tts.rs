@@ -14,6 +14,7 @@ mod apple;
 pub(crate) mod config;
 mod elevenlabs;
 mod gemini;
+mod lang;
 mod openai;
 pub(crate) mod request;
 
@@ -301,12 +302,20 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
     let pcm = match job.backend.kind {
         config::Kind::Silent => Ok(silent(&job.text)),
         config::Kind::Apple => apple::synthesize(&job.voice, &job.text, &job.file),
-        config::Kind::OpenRouter => {
-            openrouter(&job.text, &job.voice, job.style.as_deref(), &job.backend)
-        }
-        config::Kind::OpenAi | config::Kind::OpenAiCompatible => {
-            openai::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
-        }
+        config::Kind::OpenRouter => openrouter(
+            &job.text,
+            &job.voice,
+            job.style.as_deref(),
+            &job.lang,
+            &job.backend,
+        ),
+        config::Kind::OpenAi | config::Kind::OpenAiCompatible => openai::synthesize(
+            &job.backend,
+            &job.voice,
+            &job.text,
+            job.style.as_deref(),
+            &job.lang,
+        ),
         config::Kind::Gemini => {
             gemini::synthesize(&job.backend, &job.voice, &job.text, job.style.as_deref())
         }
@@ -325,12 +334,60 @@ fn synthesize_unit(job: &UnitJob) -> Result<()> {
 /// so far.
 fn synthesize_checked(job: &UnitJob, guard: &VoiceGuard) -> Result<()> {
     synthesize_unit(job)?;
+    let mut seconds = wav_duration(&job.file)?;
+    for _ in 0..DURATION_RETRIES {
+        if duration_plausible(&job.text, seconds) {
+            break;
+        }
+        log::detail(&format!(
+            "unit {} · {seconds:.2}s for {} chars, fetching it again",
+            job.key,
+            job.text.chars().count()
+        ));
+        synthesize_unit(job)?;
+        let again = wav_duration(&job.file)?;
+        let (min, max) = duration_bounds(&job.text);
+        let distance = |value: f64| {
+            if value < min {
+                min - value
+            } else if value > max {
+                value - max
+            } else {
+                0.0
+            }
+        };
+        if distance(again) < distance(seconds) {
+            seconds = again;
+        } else {
+            break;
+        }
+    }
+    if !duration_plausible(&job.text, seconds) {
+        let (min, max) = duration_bounds(&job.text);
+        anyhow::bail!(
+            "voice {} · unit {}: {seconds:.2}s for {} characters (expected {min:.2}s to {max:.2}s): \"{}\"",
+            job.speaker,
+            job.key,
+            job.text.chars().count(),
+            job.text.chars().take(60).collect::<String>()
+        );
+    }
     guard.judge(job)
 }
 
 /// A cached unit is only kept if it still matches its speaker. It was accepted
 /// once, but the speaker's reference may have settled since then.
 fn recheck_cached(job: &UnitJob, guard: &VoiceGuard) -> Result<()> {
+    if let Ok(seconds) = wav_duration(&job.file)
+        && !duration_plausible(&job.text, seconds)
+    {
+        log::detail(&format!(
+            "unit {} · cached take is {seconds:.2}s for {} chars, fetching it again",
+            job.key,
+            job.text.chars().count()
+        ));
+        return synthesize_checked(job, guard);
+    }
     if !guard.judges(job) || guard.agrees(job) {
         if let Some(pitch) = pitch_of(&job.file) {
             guard.remember(&job.speaker, pitch);
@@ -355,6 +412,7 @@ struct VoiceGuard {
 const GUARD_TOLERANCE: f64 = 0.25;
 const GUARD_MIN_REFERENCE: usize = 3;
 const GUARD_RETRIES: usize = 2;
+const DURATION_RETRIES: usize = 2;
 
 impl VoiceGuard {
     fn new(enabled: bool) -> Self {
@@ -644,6 +702,9 @@ fn unit_key(
         } else {
             "catalog-pcm"
         },
+        // Bumped when the request body changes meaning: the language hint is
+        // part of every request now, so older takes are not equivalent.
+        "lang-hint-1",
     ] {
         hasher.update(part.as_bytes());
         hasher.update([0u8]);
@@ -652,6 +713,22 @@ fn unit_key(
     hasher.update(pitch.to_be_bytes());
     let digest = hasher.finalize();
     hex::encode(&digest[..12])
+}
+
+/// The speaking time a unit's text can plausibly take.
+///
+/// Speech runs between roughly 25 and 8 characters per second; anything far
+/// outside that range is a truncated take, an empty one, or a model that
+/// answered something else entirely. The bounds are deliberately wide so that
+/// a fast or slow voice still passes.
+fn duration_bounds(text: &str) -> (f64, f64) {
+    let chars = text.chars().filter(|c| !c.is_whitespace()).count().max(1) as f64;
+    ((chars * 0.045).max(0.25), (chars * 0.40).max(3.0))
+}
+
+fn duration_plausible(text: &str, seconds: f64) -> bool {
+    let (min, max) = duration_bounds(text);
+    seconds >= min && seconds <= max
 }
 
 fn silent(text: &str) -> Vec<u8> {
@@ -726,8 +803,29 @@ fn openrouter(
     text: &str,
     voice: &Voice,
     style: Option<&str>,
+    lang: &str,
     backend: &config::Backend,
 ) -> Result<Vec<u8>> {
+    let body = openrouter_body(text, voice, style, lang);
+    let prompt_voice = describes_voice_in_input(&voice.model);
+    let endpoint = backend.endpoint(&voice.model);
+    let bytes = request::post_json(&endpoint, backend.auth_header()?, &body)?;
+    if prompt_voice {
+        to_mix_rate(&bytes)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// The OpenRouter `/audio/speech` body. Prompt-style voices get their
+/// description inside `input`; every other voice keeps `voice` and gets the
+/// style, the language directive and the language tag as fields.
+pub fn openrouter_body(
+    text: &str,
+    voice: &Voice,
+    style: Option<&str>,
+    lang: &str,
+) -> serde_json::Value {
     let prompt_voice = describes_voice_in_input(&voice.model);
     let input = if prompt_voice {
         voice_prompt(text, voice, style)
@@ -739,21 +837,17 @@ fn openrouter(
         "input": input,
         "response_format": if prompt_voice { "wav" } else { "pcm" },
     });
-    if !prompt_voice {
-        body["voice"] = serde_json::Value::String(voice.name.clone());
-    }
-    // With a prompt voice the style already sits in the description, and the
-    // model does not advertise `instructions`.
-    if let Some(style) = style.filter(|_| !prompt_voice) {
-        body["instructions"] = serde_json::Value::String(style.to_string());
-    }
-    let endpoint = backend.endpoint(&voice.model);
-    let bytes = request::post_json(&endpoint, backend.auth_header()?, &body)?;
     if prompt_voice {
-        to_mix_rate(&bytes)
-    } else {
-        Ok(bytes)
+        return body;
     }
+    body["voice"] = serde_json::Value::String(voice.name.clone());
+    if let Some(instructions) = lang::instructions(style, lang) {
+        body["instructions"] = serde_json::Value::String(instructions);
+    }
+    if let Some(primary) = lang.split(['-', '_']).next().filter(|tag| !tag.is_empty()) {
+        body["language"] = serde_json::Value::String(primary.to_string());
+    }
+    body
 }
 
 fn write_wav(path: &Path, pcm: &[u8]) -> Result<()> {
@@ -1173,5 +1267,48 @@ mod tests {
             apple_job(config::Kind::Apple, "Petra (Premium)", false, Some(0)),
         ];
         assert!(apple_voices_to_check(&jobs).is_empty());
+    }
+
+    #[test]
+    fn openrouter_body_carries_language_and_instructions() {
+        let voice = Voice {
+            id: "v".to_string(),
+            provider: "openrouter".to_string(),
+            model: "google/gemini-3.8-flash-tts".to_string(),
+            name: "Umbriel".to_string(),
+            style: None,
+            speed: None,
+            pitch: None,
+            lang: None,
+        };
+        let body = openrouter_body("Rathaus-Umschau.", &voice, Some("warm"), "de-DE");
+        assert_eq!(body["language"], "de");
+        assert_eq!(body["instructions"], "warm Sprich Deutsch.");
+        assert_eq!(body["voice"], "Umbriel");
+        assert_eq!(body["response_format"], "pcm");
+    }
+
+    #[test]
+    fn prompt_voice_bodies_keep_the_description_and_skip_the_language_fields() {
+        let voice = voice("Bright female voice");
+        let body = openrouter_body("Hello.", &voice, Some("narrating"), "en-GB");
+        assert_eq!(body["input"], "Bright female voice, narrating. \"Hello.\"");
+        assert_eq!(body["response_format"], "wav");
+        assert!(body.get("language").is_none());
+        assert!(body.get("instructions").is_none());
+        assert!(body.get("voice").is_none());
+    }
+
+    #[test]
+    fn a_clip_much_shorter_than_its_text_is_implausible() {
+        let text = "Rathaus-Umschau.";
+        assert!(
+            !duration_plausible(text, 0.70),
+            "an English filler for 16 chars"
+        );
+        assert!(duration_plausible(text, 1.60));
+        assert!(!duration_plausible(text, 9.00));
+        assert!(duration_plausible("Ja.", 0.40));
+        assert!(!duration_plausible("Ja.", 0.05));
     }
 }

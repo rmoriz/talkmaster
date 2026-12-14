@@ -195,6 +195,13 @@ Units are independent and synthesized in parallel: `--jobs` (or
 cache key covers everything that shapes the audio, finish order never matters —
 only the assignment back to the timeline is sequential.
 
+Every request also carries the unit's language (speech, voice, or episode
+`lang`): `openrouter` gets the primary tag in a `language` field, and the
+providers that take instructions (`openai`, `openai-compatible`, `openrouter`)
+get a short directive appended (`Sprich Deutsch.`). A very short unit otherwise
+gives the model little to infer from, and an English style hint can flip the
+answer — a single German word once came back as an English interjection.
+
 ### Voice guard
 
 Speech models do not always return the voice they were given: a request can come
@@ -208,6 +215,13 @@ stay off after the retries produce a warning instead of an error. `--no-voice-gu
 keeps every take; it is also the switch for `--tts silent`, where there is no
 pitch to compare. The Apple backend is never judged either.
 
+A second guard holds every take against its text: speech runs between roughly
+25 and 8 characters per second, so a clip far outside that range is truncated or
+answers something else. It is fetched again, at most twice; if no attempt fits,
+the unit fails with its text instead of entering the mix. Cached takes go
+through the same check, so a bad clip does not survive a re-render. Like the
+pitch guard it only judges network backends.
+
 ### Providers
 
 `provider` on a `<voice>` selects a backend:
@@ -217,7 +231,7 @@ pitch to compare. The Apple backend is never judged either.
 | `openai` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` (not sent for `tts-1`/`tts-1-hd`) | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` |
 | `gemini` | `POST {base}/models/{model}:generateContent` | `x-goog-api-key` | `parts[].speech_metadata.style` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `GEMINI_BASE_URL` |
 | `elevenlabs` | `POST {base}/text-to-speech/{voice_id}?output_format=pcm_24000` | `xi-api-key` | – | `https://api.elevenlabs.io/v1` | `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL` |
-| `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
+| `openrouter` | `POST {base}/audio/speech` | `Authorization: Bearer` | `instructions` and `language`; prompt-voice models embed the style in `input` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` |
 | `openai-compatible` | `POST {base}/audio/speech` | `Authorization: Bearer` when a key is set | `instructions` | none, required | `TALKMASTER_TTS_ENDPOINT`, `TALKMASTER_TTS_API_KEY` |
 | `apple` | local `say` | – | – | – | – |
 | `silent` | – | – | – | – | – |

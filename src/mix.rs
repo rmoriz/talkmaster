@@ -533,7 +533,10 @@ fn inputs(args: &[String]) -> usize {
 /// without a click. Written once per bed into the parts directory.
 fn prepare_loop(source: &Path, rate: u32, parts: &Path) -> Result<PathBuf> {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let target = parts.join(format!("loop-{}.wav", COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let target = parts.join(format!(
+        "loop-{}.wav",
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let length = probe_duration(source)?;
     // Two crossfades need a quarter of the material; below that the file is
     // short enough that a butt joint is the lesser evil.

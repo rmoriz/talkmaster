@@ -14,9 +14,10 @@ pub fn synthesize(
     voice: &Voice,
     text: &str,
     style: Option<&str>,
+    lang: &str,
 ) -> Result<Vec<u8>> {
     let endpoint = backend.endpoint(&voice.model);
-    let body = body(backend.kind, voice, text, style);
+    let body = body(backend.kind, voice, text, style, lang);
     let bytes = request::post_json(&endpoint, backend.auth_header()?, &body)?;
     // A compatible server may answer a pcm request with a WAV file. Converting
     // it here keeps `write_wav` from wrapping a second header around it.
@@ -30,7 +31,7 @@ pub fn synthesize(
 /// The request body. Only a model that implements `instructions` gets them;
 /// `tts-1` came before the field and rejects it, while a compatible server is
 /// assumed to follow its own catalogue.
-pub fn body(kind: Kind, voice: &Voice, text: &str, style: Option<&str>) -> Value {
+pub fn body(kind: Kind, voice: &Voice, text: &str, style: Option<&str>, lang: &str) -> Value {
     let mut body = json!({
         "model": voice.model,
         "input": text,
@@ -38,9 +39,9 @@ pub fn body(kind: Kind, voice: &Voice, text: &str, style: Option<&str>) -> Value
         "response_format": "pcm",
     });
     if honors_instructions(kind, &voice.model)
-        && let Some(style) = style.map(str::trim).filter(|style| !style.is_empty())
+        && let Some(instructions) = super::lang::instructions(style, lang)
     {
-        body["instructions"] = Value::String(style.to_string());
+        body["instructions"] = Value::String(instructions);
     }
     body
 }
@@ -82,12 +83,13 @@ mod tests {
             &voice("gpt-4o-mini-tts", "marin"),
             "Hello.",
             Some("warm"),
+            "en",
         );
         assert_eq!(body["model"], "gpt-4o-mini-tts");
         assert_eq!(body["input"], "Hello.");
         assert_eq!(body["voice"], "marin");
         assert_eq!(body["response_format"], "pcm");
-        assert_eq!(body["instructions"], "warm");
+        assert_eq!(body["instructions"], "warm Speak English.");
     }
 
     #[test]
@@ -97,6 +99,7 @@ mod tests {
             &voice("gpt-4o-mini-tts", "marin"),
             "Hello.",
             None,
+            "xx",
         );
         assert!(no_style.get("instructions").is_none());
         let tts1 = body(
@@ -104,6 +107,7 @@ mod tests {
             &voice("tts-1", "alloy"),
             "Hello.",
             Some("warm"),
+            "de",
         );
         assert!(tts1.get("instructions").is_none());
         let compatible = body(
@@ -111,8 +115,29 @@ mod tests {
             &voice("tts-1", "alloy"),
             "Hello.",
             Some("warm"),
+            "de",
         );
-        assert_eq!(compatible["instructions"], "warm");
+        assert_eq!(compatible["instructions"], "warm Sprich Deutsch.");
+    }
+
+    #[test]
+    fn the_document_language_reaches_the_instructions() {
+        let german = body(
+            Kind::OpenAi,
+            &voice("gpt-4o-mini-tts", "marin"),
+            "Hallo.",
+            None,
+            "de",
+        );
+        assert_eq!(german["instructions"], "Sprich Deutsch.");
+        let unknown = body(
+            Kind::OpenAi,
+            &voice("gpt-4o-mini-tts", "marin"),
+            "Hello.",
+            None,
+            "xx",
+        );
+        assert!(unknown.get("instructions").is_none());
     }
 
     #[test]

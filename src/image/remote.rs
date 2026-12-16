@@ -95,7 +95,7 @@ fn fetch(backend: &Backend, model: &str, prompt: &str) -> Result<Vec<u8>> {
             let response = request::send_once(
                 &endpoint,
                 auth,
-                &[],
+                request::OPENROUTER_HEADERS,
                 &body_openrouter(model, prompt),
                 request::IMAGE,
             )?;

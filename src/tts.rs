@@ -809,7 +809,13 @@ fn openrouter(
     let body = openrouter_body(text, voice, style, lang);
     let prompt_voice = describes_voice_in_input(&voice.model);
     let endpoint = backend.endpoint(&voice.model);
-    let bytes = request::post_json(&endpoint, backend.auth_header()?, &body)?;
+    let bytes = request::send(
+        &endpoint,
+        backend.auth_header()?,
+        request::OPENROUTER_HEADERS,
+        &body,
+        request::SPEECH,
+    )?;
     if prompt_voice {
         to_mix_rate(&bytes)
     } else {

@@ -26,6 +26,16 @@ pub const IMAGE: Wording = Wording {
 /// Identifies the renderer to provider APIs, version from the crate itself.
 const USER_AGENT: &str = concat!("talkmaster.org (", env!("CARGO_PKG_VERSION"), ")");
 
+/// OpenRouter ignores the User-Agent for app attribution: `HTTP-Referer` is the
+/// app identity, and the title is the name shown in its rankings and analytics.
+pub const OPENROUTER_HEADERS: &[(&str, &str)] = &[
+    ("HTTP-Referer", "https://talkmaster.org"),
+    (
+        "X-OpenRouter-Title",
+        concat!("talkmaster.org (", env!("CARGO_PKG_VERSION"), ")"),
+    ),
+];
+
 /// POST a JSON body and return the raw response. Rate limits, server-side
 /// failures, and transport errors are retried a few times with growing pauses;
 /// a rejected request fails right away with the provider's own message.
@@ -213,6 +223,18 @@ mod tests {
         assert_eq!(
             USER_AGENT,
             format!("talkmaster.org ({})", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
+    #[test]
+    fn openrouter_attribution_names_the_app_and_version() {
+        assert!(OPENROUTER_HEADERS.contains(&("HTTP-Referer", "https://talkmaster.org")));
+        assert_eq!(
+            OPENROUTER_HEADERS
+                .iter()
+                .find(|(name, _)| *name == "X-OpenRouter-Title")
+                .map(|(_, value)| *value),
+            Some(USER_AGENT)
         );
     }
 

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 #[derive(Debug, Clone)]
 pub struct Episode {
     pub date: String,
@@ -8,7 +6,6 @@ pub struct Episode {
     pub priming: PrimingMode,
     pub show: Show,
     pub title: Option<String>,
-    pub description: Option<String>,
     pub shownotes: Option<Shownotes>,
     pub voices: Vec<Voice>,
     pub pools: Vec<Pool>,
@@ -33,7 +30,6 @@ impl Episode {
 #[derive(Debug, Clone)]
 pub struct Show {
     pub name: String,
-    pub kind: Option<String>,
     /// `src` of `<artwork>`: a file path, `card`, or `auto`.
     pub artwork: Option<String>,
     pub artwork_credit: Option<String>,
@@ -185,7 +181,6 @@ pub enum Edge {
 #[derive(Debug, Clone)]
 pub struct Container {
     pub timing: Timing,
-    pub style: Style,
     pub endsync: Option<Ends>,
     pub children: Vec<Node>,
 }
@@ -275,12 +270,6 @@ pub struct Ad {
     pub children: Vec<Node>,
 }
 
-impl Ad {
-    pub fn is_empty(&self) -> bool {
-        self.children.is_empty()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Node {
     Seq(Container),
@@ -308,19 +297,6 @@ impl Node {
         }
     }
 
-    pub fn timing_mut(&mut self) -> Option<&mut Timing> {
-        match self {
-            Node::Seq(c) | Node::Par(c) => Some(&mut c.timing),
-            Node::Speech(s) => Some(&mut s.timing),
-            Node::Audio(a) => Some(&mut a.timing),
-            Node::Bed(b) => Some(&mut b.timing),
-            Node::Pause(p) => Some(&mut p.timing),
-            Node::Separator(s) => Some(&mut s.timing),
-            Node::Ad(a) => Some(&mut a.timing),
-            Node::Chapter(_) => None,
-        }
-    }
-
     pub fn id(&self) -> Option<&str> {
         self.timing().id.as_deref()
     }
@@ -345,12 +321,6 @@ static EMPTY_TIMING: Timing = Timing {
     begin: None,
     end: None,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndsKind {
-    First,
-    Last,
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct Mix {
@@ -508,12 +478,9 @@ pub enum PronRule {
         flags: String,
     },
     SayAs {
-        pattern: String,
         interpret: String,
     },
     Protect {
         term: String,
     },
 }
-
-pub type IdMap = HashMap<String, Vec<usize>>;

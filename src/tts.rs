@@ -29,13 +29,6 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load(root: &Path, config_path: Option<&Path>) -> Result<Self> {
-        Ok(Self::with_providers(config::Providers::load(
-            root,
-            config_path,
-        )?))
-    }
-
     /// Reuse providers that were already loaded for `check` decisions, so a
     /// render reads `talkmaster.toml` once.
     pub fn with_providers(providers: config::Providers) -> Self {
@@ -62,7 +55,6 @@ struct UnitJob {
     voice: Voice,
     style: Option<String>,
     speed: f64,
-    pitch: f64,
     lang: String,
     backend: config::Backend,
     cached: bool,
@@ -256,7 +248,6 @@ impl Collector<'_> {
                 voice: voice.clone(),
                 style: style.clone(),
                 speed,
-                pitch,
                 lang: lang.clone(),
                 backend: backend.clone(),
                 cached,
@@ -571,8 +562,10 @@ fn voice_pitch(path: &Path, expected: Option<f64>) -> Option<f64> {
     }
     let samples: Vec<f64> = output
         .stdout
-        .chunks_exact(2)
-        .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f64::from(i16::from_le_bytes(*pair)))
         .collect();
     if samples.len() < WINDOW {
         return None;
@@ -1243,7 +1236,6 @@ mod tests {
             voice: voice(name),
             style: None,
             speed: 1.0,
-            pitch: 0.0,
             lang: "de".to_string(),
             backend: backend("apple", kind, ""),
             cached,

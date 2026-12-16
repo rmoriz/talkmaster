@@ -45,7 +45,7 @@ pub fn prepare(
                 });
             }
             PrimingMode::Split => {
-                let chunks = split_conflicts(episode, speech, &text)?;
+                let chunks = split_conflicts(episode, &text)?;
                 let last = chunks.len().saturating_sub(1);
                 for (index, chunk) in chunks.into_iter().enumerate() {
                     units.push(Unit {
@@ -80,10 +80,10 @@ pub fn pronounce(
 ) -> Result<String> {
     let mut out = text.to_string();
     for layer in &episode.pronunciation {
-        if let Some(layer_lang) = &layer.lang {
-            if layer_lang != lang {
-                continue;
-            }
+        if let Some(layer_lang) = &layer.lang
+            && layer_lang != lang
+        {
+            continue;
         }
         for rule in &layer.rules {
             match rule {
@@ -159,8 +159,7 @@ fn active_conflicts<'a>(episode: &'a Episode, text: &str) -> Result<Vec<&'a Conf
     Ok(active)
 }
 
-fn split_conflicts(episode: &Episode, speech: &Speech, text: &str) -> Result<Vec<String>> {
-    let _ = speech;
+fn split_conflicts(episode: &Episode, text: &str) -> Result<Vec<String>> {
     let sentences = sentences(text);
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -196,13 +195,12 @@ fn sentences(text: &str) -> Vec<String> {
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         current.push(ch);
-        if matches!(ch, '.' | '!' | '?') {
-            if let Some(next) = chars.peek() {
-                if next.is_whitespace() {
-                    out.push(current.trim().to_string());
-                    current.clear();
-                }
-            }
+        if matches!(ch, '.' | '!' | '?')
+            && let Some(next) = chars.peek()
+            && next.is_whitespace()
+        {
+            out.push(current.trim().to_string());
+            current.clear();
         }
     }
     if !current.trim().is_empty() {

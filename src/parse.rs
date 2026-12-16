@@ -40,7 +40,6 @@ pub fn parse_episode(source: &str) -> Result<Episode> {
 
     let mut show = None;
     let mut title = None;
-    let mut description = None;
     let mut shownotes = None;
     let mut voices = None;
     let mut pools = None;
@@ -82,7 +81,7 @@ pub fn parse_episode(source: &str) -> Result<Episode> {
         match name {
             "show" => show = Some(parse_show(child)?),
             "title" => title = Some(text(child)),
-            "description" => description = Some(text(child)),
+            "description" => {}
             "shownotes" => shownotes = Some(parse_shownotes(child)?),
             "voices" => voices = Some(parse_voices(child)?),
             "sounds" => pools = Some(parse_sounds(child)?),
@@ -103,7 +102,6 @@ pub fn parse_episode(source: &str) -> Result<Episode> {
         priming,
         show: show.context("episode/show is missing")?,
         title,
-        description,
         shownotes,
         voices: voices.context("episode/voices is missing")?,
         pools: pools.unwrap_or_default(),
@@ -120,7 +118,6 @@ fn parse_show(node: roxmltree::Node) -> Result<Show> {
     forbid_attrs(node, &["name", "kind"])?;
     let mut show = Show {
         name: required(node, "name")?,
-        kind: optional(node, "kind"),
         artwork: None,
         artwork_credit: None,
         artwork_copyright: None,
@@ -287,8 +284,8 @@ fn parse_pronunciation(node: roxmltree::Node) -> Result<PronLayer> {
             }
             "say-as" => {
                 forbid_attrs(child, &["match", "interpret-as"])?;
+                let _ = required(child, "match")?;
                 rules.push(PronRule::SayAs {
-                    pattern: required(child, "match")?,
                     interpret: required(child, "interpret-as")?,
                 });
             }
@@ -590,7 +587,6 @@ fn container(node: roxmltree::Node, inherited: &Style) -> Result<Container> {
         .collect::<Result<Vec<_>>>()?;
     Ok(Container {
         timing: timing(node)?,
-        style: effective,
         endsync,
         children,
     })
@@ -1021,6 +1017,25 @@ mod tests {
         );
         let error = parse_episode(&broken).unwrap_err().to_string();
         assert!(error.contains("tint"), "{error}");
+    }
+
+    #[test]
+    fn keeps_accepted_podml_syntax_after_dead_field_cleanup() {
+        let document = DOCUMENT
+            .replace(
+                r#"<show name="Minimal"/>"#,
+                "<show name=\"Minimal\" kind=\"podcast\"/>\n  <description>Text</description>",
+            )
+            .replace(
+                "<timeline>",
+                "<pronunciation><say-as match=\"123\" interpret-as=\"digits\"/></pronunciation>\n  <timeline>",
+            );
+        let episode = parse_episode(&document).unwrap();
+        let rules = &episode.pronunciation[0].rules;
+        assert!(
+            matches!(rules.as_slice(), [PronRule::SayAs { interpret }] if interpret == "digits"),
+            "{rules:?}"
+        );
     }
 
     #[test]

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 mod bom;
 mod encode;
 mod image;
@@ -129,7 +127,7 @@ fn bill_of_materials(
     let providers = tts::config::Providers::load(&root, config.as_deref())?;
     log::step("validate");
     validate::validate(&episode, &root, &providers)?;
-    let entries = bom::build(&episode, &providers);
+    let entries = bom::build(&episode);
     log::detail(&format!("{} assets", entries.len()));
     let body = if json {
         bom::json(&entries)?

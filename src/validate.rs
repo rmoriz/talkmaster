@@ -19,10 +19,10 @@ pub fn validate(episode: &Episode, root: &Path, providers: &Providers) -> Result
             bail!("duplicate id: {}", pool.id);
         }
         for item in &pool.items {
-            if let Some(id) = &item.timing.id {
-                if !ids.insert(id.clone()) {
-                    bail!("duplicate id: {id}");
-                }
+            if let Some(id) = &item.timing.id
+                && !ids.insert(id.clone())
+            {
+                bail!("duplicate id: {id}");
             }
         }
     }
@@ -37,10 +37,10 @@ pub fn validate(episode: &Episode, root: &Path, providers: &Providers) -> Result
 }
 
 fn collect_ids(node: &Node, ids: &mut HashSet<String>) -> Result<()> {
-    if let Some(id) = node.id() {
-        if !ids.insert(id.to_string()) {
-            bail!("duplicate id: {id}");
-        }
+    if let Some(id) = node.id()
+        && !ids.insert(id.to_string())
+    {
+        bail!("duplicate id: {id}");
     }
     for child in children(node) {
         collect_ids(child, ids)?;
@@ -57,7 +57,7 @@ fn children(node: &Node) -> &[Node] {
 }
 
 fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Path) -> Result<()> {
-    check_timing(episode, node, ids)?;
+    check_timing(node, ids)?;
     match node {
         Node::Speech(speech) => {
             if episode.voice(&speech.speaker).is_none() {
@@ -72,10 +72,10 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
         }
         Node::Audio(audio) => {
             asset(root, &audio.src)?;
-            if let Some((start, end)) = audio.trim {
-                if end <= start {
-                    bail!("trim ends before its start: {}", audio.src);
-                }
+            if let Some((start, end)) = audio.trim
+                && end <= start
+            {
+                bail!("trim ends before its start: {}", audio.src);
             }
         }
         Node::Bed(bed) => {
@@ -90,21 +90,21 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
             }
         }
         Node::Chapter(chapter) => {
-            if let Some(img) = &chapter.img {
-                if !img.starts_with("http://") && !img.starts_with("https://") {
-                    asset(root, img)?;
-                }
+            if let Some(img) = &chapter.img
+                && !img.starts_with("http://")
+                && !img.starts_with("https://")
+            {
+                asset(root, img)?;
             }
         }
         Node::Par(container) => {
-            if let Some(Ends::Id(id)) = &container.endsync {
-                if !container
+            if let Some(Ends::Id(id)) = &container.endsync
+                && !container
                     .children
                     .iter()
                     .any(|child| child.id() == Some(id))
-                {
-                    bail!("endsync names no child: {id}");
-                }
+            {
+                bail!("endsync names no child: {id}");
             }
         }
         _ => {}
@@ -115,13 +115,13 @@ fn check_nodes(episode: &Episode, node: &Node, ids: &HashSet<String>, root: &Pat
     Ok(())
 }
 
-fn check_timing(_episode: &Episode, node: &Node, ids: &HashSet<String>) -> Result<()> {
+fn check_timing(node: &Node, ids: &HashSet<String>) -> Result<()> {
     let timing = node.timing();
     for reference in [&timing.begin, &timing.end].into_iter().flatten() {
-        if let TimeRef::Anchor { id, .. } = reference {
-            if !ids.contains(id) {
-                bail!("timing refers to an unknown id: {id}");
-            }
+        if let TimeRef::Anchor { id, .. } = reference
+            && !ids.contains(id)
+        {
+            bail!("timing refers to an unknown id: {id}");
         }
     }
     Ok(())
@@ -218,7 +218,6 @@ fn check_outputs(episode: &Episode, root: &Path) -> Result<()> {
             check_output_image(image, &output.file)?;
             asset(root, image)?;
         }
-        let _ = root;
     }
     Ok(())
 }

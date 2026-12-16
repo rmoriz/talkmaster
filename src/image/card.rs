@@ -94,6 +94,7 @@ impl FontIdentity {
 }
 
 /// Read a font for its identity, without parsing the glyph tables.
+#[cfg(test)]
 pub(super) fn identity(path: &Path) -> Result<FontIdentity> {
     read_font(path).map(|(identity, _)| identity)
 }
@@ -202,14 +203,17 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     pub(super) fn title_bottom(&self) -> f32 {
         self.title_top + self.line_height * self.title_lines.len() as f32
     }
 
+    #[cfg(test)]
     pub(super) fn duration_bottom(&self) -> f32 {
         self.duration_top + DURATION_SIZE * LINE_HEIGHT
     }
 
+    #[cfg(test)]
     pub(super) fn footer_bottom(&self) -> f32 {
         self.footer_top + self.footer_size * LINE_HEIGHT
     }
@@ -689,7 +693,6 @@ mod tests {
     fn probe_show(title: &str, color: Option<&str>) -> Show {
         Show {
             name: title.to_string(),
-            kind: None,
             artwork: Some("card".to_string()),
             artwork_credit: None,
             artwork_copyright: None,
@@ -789,7 +792,6 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let show = Show {
             name: "Interview: 'talk' 100% \\ done".to_string(),
-            kind: None,
             artwork: Some("card".to_string()),
             artwork_credit: None,
             artwork_copyright: None,

@@ -135,13 +135,13 @@ impl<'a> Resolver<'a> {
                     self.sequence(path, start, &ad.children, &ad.timing)?
                 }
             }
-            Node::Par(container) => self.parallel(path, start, &container)?,
+            Node::Par(container) => self.parallel(path, start, container)?,
             Node::Bed(_) => {
                 let parent = &path[..path.len().saturating_sub(1)];
                 let (_, parent_end) = self.resolve(parent)?;
                 parent_end
             }
-            _ => self.leaf(path, start, &node)?,
+            _ => self.leaf(start, &node)?,
         };
         if let Node::Ad(ad) = &node {
             self.ads.push(AdMark {
@@ -167,7 +167,7 @@ impl<'a> Resolver<'a> {
             end = end.max(child_end);
         }
         if timing.end.is_some() {
-            end = self.explicit_end(path, start)?;
+            end = self.explicit_end(path)?;
         }
         self.chapter_marks(path, start, end, children, false)?;
         Ok(end)
@@ -182,8 +182,7 @@ impl<'a> Resolver<'a> {
             let child_path = child_path(path, index);
             if matches!(child, Node::Bed(_)) {
                 let explicit = if child.timing().end.is_some() {
-                    let start = self.start_of(&child_path)?;
-                    Some(self.explicit_end(&child_path, start)?)
+                    Some(self.explicit_end(&child_path)?)
                 } else {
                     None
                 };
@@ -211,7 +210,7 @@ impl<'a> Resolver<'a> {
             }
         };
         if container.timing.end.is_some() {
-            end = self.explicit_end(path, start)?;
+            end = self.explicit_end(path)?;
         }
         // A bed with an explicit end may outlive the voices and keeps the
         // group open for its tail.
@@ -233,7 +232,7 @@ impl<'a> Resolver<'a> {
         Ok(end)
     }
 
-    fn leaf(&mut self, path: &[usize], start: f64, node: &Node) -> Result<f64> {
+    fn leaf(&mut self, start: f64, node: &Node) -> Result<f64> {
         match node {
             Node::Speech(speech) => {
                 if speech.units.len() != speech.unit_files.len()
@@ -272,7 +271,6 @@ impl<'a> Resolver<'a> {
                     });
                     cursor += duration + unit.gap_after;
                 }
-                let _ = path;
                 Ok(cursor)
             }
             Node::Audio(audio) => {
@@ -384,7 +382,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn explicit_end(&mut self, path: &[usize], _start: f64) -> Result<f64> {
+    fn explicit_end(&mut self, path: &[usize]) -> Result<f64> {
         let node = node_at(&self.episode.timeline, path).clone();
         let parent = &path[..path.len().saturating_sub(1)];
         let parent_start = self.start_of(parent)?;
@@ -558,10 +556,8 @@ fn index_ids(node: &Node, path: &mut Vec<usize>, ids: &mut HashMap<String, Vec<u
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn splice_gap_is_short() {
-        assert!(crate::parse::SPLICE_GAP > 0.0 && crate::parse::SPLICE_GAP < 0.5);
+        const { assert!(crate::parse::SPLICE_GAP > 0.0 && crate::parse::SPLICE_GAP < 0.5) };
     }
 }

@@ -325,6 +325,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "macos")]
     fn data_len(wav: &[u8]) -> usize {
         let mut offset = 12;
         while offset + 8 <= wav.len() {

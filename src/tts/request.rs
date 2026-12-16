@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -36,6 +37,19 @@ pub const OPENROUTER_HEADERS: &[(&str, &str)] = &[
     ),
 ];
 
+static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+
+/// The one blocking client shared by every provider request. Timeouts stay on
+/// the individual requests, so each route keeps its own budget.
+fn shared_client() -> Result<&'static reqwest::blocking::Client> {
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::blocking::Client::builder().build()?;
+    let _ = CLIENT.set(client);
+    Ok(CLIENT.get().expect("client was just set"))
+}
+
 /// POST a JSON body and return the raw response. Rate limits, server-side
 /// failures, and transport errors are retried a few times with growing pauses;
 /// a rejected request fails right away with the provider's own message.
@@ -52,9 +66,7 @@ pub fn send(
     body: &Value,
     wording: Wording,
 ) -> Result<Vec<u8>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
+    let client = shared_client()?;
     let auth = auth
         .as_ref()
         .map(|(header, value)| (*header, value.as_str()));
@@ -62,6 +74,7 @@ pub fn send(
     for attempt in 0..3 {
         let mut request = client
             .post(url)
+            .timeout(Duration::from_secs(120))
             .header("Content-Type", "application/json")
             .header("User-Agent", USER_AGENT)
             .json(body);
@@ -114,11 +127,10 @@ pub fn send_once(
     body: &Value,
     wording: Wording,
 ) -> Result<Vec<u8>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()?;
+    let client = shared_client()?;
     let mut request = client
         .post(url)
+        .timeout(Duration::from_secs(300))
         .header("Content-Type", "application/json")
         .header("User-Agent", USER_AGENT)
         .json(body);
@@ -184,6 +196,13 @@ pub fn describe_error(status: u16, body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_client_is_reused() {
+        let first = shared_client().unwrap();
+        let second = shared_client().unwrap();
+        assert!(std::ptr::eq(first, second));
+    }
 
     #[test]
     fn provider_errors_are_unwrapped() {

@@ -25,6 +25,17 @@ pub fn generate(
     duration: f64,
     force: bool,
 ) -> Result<()> {
+    generate_with(episode, root, config, duration, force, Path::new("ffmpeg"))
+}
+
+fn generate_with(
+    episode: &mut Episode,
+    root: &Path,
+    config: &tts::Config,
+    duration: f64,
+    force: bool,
+    ffmpeg: &Path,
+) -> Result<()> {
     let Some(variant) = episode.show.artwork_generated() else {
         return Ok(());
     };
@@ -32,7 +43,7 @@ pub fn generate(
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("image cache is missing: {}", dir.display()))?;
     let path = match variant {
-        Artwork::Card => card::generate(&episode.show, root, &dir, duration, force)?,
+        Artwork::Card => card::generate_with(&episode.show, root, &dir, duration, force, ffmpeg)?,
         Artwork::Auto => remote::generate(&episode.show, &dir, config, force)?,
     };
     let relative = relative(root, &path)?;
@@ -204,47 +215,17 @@ mod tests {
     fn force_decides_whether_the_card_renderer_runs() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _lock = card::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-
-        // A stub ffmpeg records every card conversion and writes a PNG signature.
-        // Anything else is delegated to the real binary, so parallel tests that
-        // need ffmpeg keep working while PATH points at the stub.
         let root = dir("card-force");
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = root.join("ffmpeg.log");
-        // Without a real ffmpeg, anything that is not a card conversion fails
-        // rather than re-entering this stub.
-        let fallback = match which_ffmpeg() {
-            Some(real) => format!("exec \"{}\" \"$@\"\n", real.display()),
-            None => "exit 1\n".to_string(),
-        };
-        let script = bin.join("ffmpeg");
+        let script = root.join("ffmpeg");
         std::fs::write(
             &script,
-            format!(
-                "#!/bin/sh\n\
-                 last=\n\
-                 for arg in \"$@\"; do last=$arg; done\n\
-                 case \"$last\" in\n\
-                 *.tmp.png)\n\
-                   printf '%s\\n' \"$@\" >> \"$TALKMASTER_FAKE_FFMPEG_LOG\"\n\
-                   printf '\\211PNG\\r\\n\\032\\n' > \"$last\"\n\
-                   exit 0;;\n\
-                 esac\n\
-                 {fallback}"
-            ),
+            "#!/bin/sh\n\
+             last=\n\
+             for arg in \"$@\"; do last=$arg; done\n\
+             printf '\\211PNG\\r\\n\\032\\n' > \"$last\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let mut path = std::ffi::OsString::from(bin.as_os_str());
-        path.push(":");
-        path.push(std::env::var_os("PATH").unwrap_or_default());
-        let _path = EnvGuard::set("PATH", path);
-        let _log = EnvGuard::set("TALKMASTER_FAKE_FFMPEG_LOG", log.as_os_str());
 
         let mut episode = episode("card");
         episode.show.name = "A title with umlauts: äöü".to_string();
@@ -255,57 +236,16 @@ mod tests {
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         std::fs::write(&cache, b"cached").unwrap();
 
-        generate(&mut episode, &root, &config(""), 61.0, false).unwrap();
-        assert!(!log.exists(), "ffmpeg ran for a cached cover");
+        generate_with(&mut episode, &root, &config(""), 61.0, false, &script).unwrap();
         assert_eq!(std::fs::read(&cache).unwrap(), b"cached");
 
         // `generate` points the show at the cache, so ask for the card again.
         episode.show.artwork = Some("card".to_string());
-        generate(&mut episode, &root, &config(""), 61.0, true).unwrap();
-        assert!(log.exists(), "ffmpeg was not invoked for a forced cover");
-        let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(calls.contains(".tmp.ppm"), "{calls}");
-        assert!(calls.contains(".tmp.png"), "{calls}");
+        generate_with(&mut episode, &root, &config(""), 61.0, true, &script).unwrap();
         let written = std::fs::read(&cache).unwrap();
         assert!(written.starts_with(b"\x89PNG"), "no PNG from the stub");
         let ppm = cache.with_extension(format!("{}.tmp.ppm", std::process::id()));
         assert!(!ppm.exists(), "PPM left behind: {}", ppm.display());
-    }
-
-    #[cfg(unix)]
-    fn which_ffmpeg() -> Option<PathBuf> {
-        std::env::var_os("PATH").and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("ffmpeg"))
-                .find(|candidate| candidate.is_file())
-        })
-    }
-
-    #[cfg(unix)]
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<std::ffi::OsString>,
-    }
-
-    #[cfg(unix)]
-    impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let old = std::env::var_os(key);
-            // SAFETY: tests that mutate the environment restore it before
-            // returning; the values only affect the ffmpeg lookup.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, old }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.old {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
     }
 
     #[test]

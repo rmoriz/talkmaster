@@ -34,18 +34,27 @@ const GREY: [u8; 3] = [0xBB, 0xBB, 0xBB];
 const DARK: [u8; 3] = [0x11, 0x11, 0x11];
 const DARK_GREY: [u8; 3] = [0x33, 0x33, 0x33];
 
-/// Serialises tests that either render a card or replace `ffmpeg` on `PATH`.
-#[cfg(test)]
-pub(super) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Draw the card into the image cache. A cached card is returned as is unless
 /// `force` asks for a new one.
+#[cfg(test)]
 pub(super) fn generate(
     show: &Show,
     root: &Path,
     dir: &Path,
     duration: f64,
     force: bool,
+) -> Result<PathBuf> {
+    generate_with(show, root, dir, duration, force, Path::new("ffmpeg"))
+}
+
+/// Like `generate`, but encodes with the given ffmpeg program.
+pub(super) fn generate_with(
+    show: &Show,
+    root: &Path,
+    dir: &Path,
+    duration: f64,
+    force: bool,
+    ffmpeg: &Path,
 ) -> Result<PathBuf> {
     let color = color_of(show);
     let length = format_duration(duration);
@@ -64,7 +73,7 @@ pub(super) fn generate(
         show.name
     ));
     let font = parse_font(&font_path, bytes)?;
-    render(root, &path, &font, &show.name, &length, color)?;
+    render(root, &path, &font, &show.name, &length, color, ffmpeg)?;
     Ok(path)
 }
 
@@ -412,6 +421,7 @@ fn render(
     title: &str,
     duration: &str,
     color: &str,
+    ffmpeg: &Path,
 ) -> Result<()> {
     let background = parse_color(color)?;
     let (title_color, footer_color) = text_colors(background);
@@ -448,7 +458,7 @@ fn render(
         footer_color,
     );
 
-    convert(root, path, &canvas)
+    convert(root, path, &canvas, ffmpeg)
 }
 
 /// White text on a dark card, near-black on the light green default.
@@ -465,7 +475,7 @@ fn text_colors(background: [u8; 3]) -> ([u8; 3], [u8; 3]) {
 
 /// Write a PPM and let ffmpeg encode the PNG. ffmpeg only does the container
 /// work here; no filter and no fontconfig is involved.
-fn convert(root: &Path, path: &Path, canvas: &Canvas) -> Result<()> {
+fn convert(root: &Path, path: &Path, canvas: &Canvas, ffmpeg: &Path) -> Result<()> {
     let pid = std::process::id();
     let ppm = path.with_extension(format!("{pid}.tmp.ppm"));
     let partial = path.with_extension(format!("{pid}.tmp.png"));
@@ -473,7 +483,7 @@ fn convert(root: &Path, path: &Path, canvas: &Canvas) -> Result<()> {
         .with_context(|| format!("card: PPM cannot be written: {}", ppm.display()))?;
     let args = convert_args(&relative(root, &ppm)?, &relative(root, &partial)?);
     log::trace(&format!("ffmpeg {}", args.join(" ")));
-    let output = Command::new("ffmpeg")
+    let output = Command::new(ffmpeg)
         .current_dir(root)
         .args(&args)
         .output()
@@ -772,7 +782,6 @@ mod tests {
 
     #[test]
     fn a_real_font_renders_a_card() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         if Command::new("ffmpeg")
             .arg("-version")
             .stdout(std::process::Stdio::null())

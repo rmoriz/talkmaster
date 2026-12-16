@@ -203,7 +203,7 @@ fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 ```
-- In `src/speech.rs`, compile pronunciation regexes and conflict regexes once per `prepare` call into `Rules<'a>`. Store borrowed replacements/interpret strings and owned `Regex` values in private `CompiledRule<'a>`/`CompiledConflict<'a>` enums/structs. `prepare` compiles once before its unit loop and uses `rules.pronounce`, `rules.mode_for`, `rules.split_conflicts`; delete `active_conflicts`/`has_conflict` free functions. Keep the public `pronounce` wrapper compiling once per call for tests/callers.
+- In `src/speech.rs`, compile pronunciation regexes and conflict regexes once per `prepare` call into `Rules<'a>`. Store borrowed replacements/interpret strings and owned `Regex` values in private `CompiledRule<'a>`/`CompiledConflict<'a>` enums/structs. `prepare` compiles once before its unit loop and uses `rules.pronounce`, `rules.mode_for`, `rules.split_conflicts`; delete `active_conflicts`/`has_conflict`/`split_conflicts` free functions. Keep the public `pronounce` wrapper compiling once per call for tests/callers.
 
 - [ ] **Step 5: Verify and commit**
 

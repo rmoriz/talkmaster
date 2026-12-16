@@ -296,7 +296,7 @@ impl<'a> Resolver<'a> {
                 let pool = self
                     .episode
                     .pool(&separator.pool)
-                    .with_context(|| format!("unbekannter Pool: {}", separator.pool))?
+                    .with_context(|| format!("unknown pool: {}", separator.pool))?
                     .clone();
                 let (item, length) = self.pick(&pool)?;
                 self.clips.push(Clip {

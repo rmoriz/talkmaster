@@ -203,7 +203,7 @@ fn render(
     let written = encode::encode_all(&episode, &resolved, &mix_path, &base, &root)?;
 
     for warning in &warnings {
-        eprintln!("warnung: {warning}");
+        eprintln!("warning: {warning}");
     }
     for path in &written {
         println!("{}", path.display());

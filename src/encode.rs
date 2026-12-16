@@ -152,7 +152,7 @@ pub fn encode_all(
             .map(|handle| {
                 handle
                     .join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Encoder-Thread abgebrochen")))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("encoder thread panicked")))
             })
             .collect()
     });

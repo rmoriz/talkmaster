@@ -276,10 +276,10 @@ impl Providers {
             Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Providers::default());
             }
-            Err(error) => bail!("konfiguration {}: {error}", path.display()),
+            Err(error) => bail!("configuration {}: {error}", path.display()),
         };
         Self::from_toml(&text, &env)
-            .map_err(|error| anyhow::anyhow!("konfiguration {}: {error}", path.display()))
+            .map_err(|error| anyhow::anyhow!("configuration {}: {error}", path.display()))
     }
 
     /// The kind behind a provider name: a `talkmaster.toml` entry wins over a
@@ -653,5 +653,19 @@ api_key = "${OPENAI_API_KEY}"
         let studio = providers.resolve_with("studio", &env_of(&[])).unwrap();
         assert_eq!(studio.kind, Kind::ElevenLabs);
         assert_eq!(studio.base_url, "https://api.us.elevenlabs.io/v1");
+    }
+
+    #[test]
+    fn missing_configuration_error_is_english() {
+        let path = std::env::temp_dir().join(format!(
+            "talkmaster-missing-config-{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let error = Providers::load(std::env::temp_dir().as_path(), Some(&path))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("configuration "), "{error}");
+        assert!(error.contains("No such file"), "{error}");
     }
 }

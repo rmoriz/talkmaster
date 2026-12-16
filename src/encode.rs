@@ -174,6 +174,41 @@ fn encode_one(
     root: &Path,
     duration: f64,
 ) -> Result<()> {
+    let (mut args, has_still, cover_index, meta_index) =
+        input_args(episode, output, mix_path, meta, root);
+
+    args.push("-map".to_string());
+    args.push("0:a:0".to_string());
+    if let (Some(size), true) = (output.video, has_still) {
+        push_video_output(&mut args, size, duration);
+    }
+    if let Some(index) = cover_index {
+        push_cover(&mut args, index);
+    }
+    push_audio_output(&mut args, output, meta_index);
+    args.push(target.display().to_string());
+
+    let result = std::process::Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .context("ffmpeg cannot be executed")?;
+    if !result.status.success() {
+        bail!(
+            "ffmpeg fails for {}: {}",
+            target.display(),
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn input_args(
+    episode: &Episode,
+    output: &Output,
+    mix_path: &Path,
+    meta: Option<&Path>,
+    root: &Path,
+) -> (Vec<String>, bool, Option<usize>, Option<usize>) {
     let mut args: Vec<String> = vec!["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
         .map(str::to_string)
@@ -223,54 +258,57 @@ fn encode_one(
         args.push(path.display().to_string());
         index
     });
+    (args, still.is_some(), cover_index, meta_index)
+}
 
+fn push_video_output(args: &mut Vec<String>, size: (u32, u32), duration: f64) {
+    let (width, height) = size;
+    // S28 guarantees an image; the frame gets a blurred enlargement of it
+    // behind the untouched aspect ratio of the image itself. Only one frame
+    // ever passes the graph, the loop below repeats it for the programme.
+    let filter = format!(
+        "[1:v]split=2[bg][fg];\
+         [bg]scale={width}:{height}:force_original_aspect_ratio=increase,\
+         crop={width}:{height},boxblur=luma_radius=40:luma_power=2,\
+         eq=brightness=-0.06[bgb];\
+         [fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fgs];\
+         [bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p,\
+         loop=loop=-1:size=1:start=0,fps={VIDEO_FPS}[v]"
+    );
+    args.push("-filter_complex".to_string());
+    args.push(filter);
     args.push("-map".to_string());
-    args.push("0:a:0".to_string());
-    if let (Some((width, height)), true) = (output.video, still.is_some()) {
-        // S28 guarantees an image; the frame gets a blurred enlargement of it
-        // behind the untouched aspect ratio of the image itself. Only one frame
-        // ever passes the graph, the loop below repeats it for the programme.
-        let filter = format!(
-            "[1:v]split=2[bg][fg];\
-             [bg]scale={width}:{height}:force_original_aspect_ratio=increase,\
-             crop={width}:{height},boxblur=luma_radius=40:luma_power=2,\
-             eq=brightness=-0.06[bgb];\
-             [fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fgs];\
-             [bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p,\
-             loop=loop=-1:size=1:start=0,fps={VIDEO_FPS}[v]"
-        );
-        args.push("-filter_complex".to_string());
-        args.push(filter);
-        args.push("-map".to_string());
-        args.push("[v]".to_string());
-        args.push("-c:v".to_string());
-        args.push("libx264".to_string());
-        args.push("-preset".to_string());
-        // Nothing moves, so the cheapest preset with a still-image tune keeps
-        // the run short; the slightly higher CRF pays for what ultrafast gives
-        // up. Motion search buys nothing on a frozen frame.
-        args.push("ultrafast".to_string());
-        args.push("-tune".to_string());
-        args.push("stillimage".to_string());
-        args.push("-crf".to_string());
-        args.push("18".to_string());
-        args.push("-profile:v".to_string());
-        args.push("high".to_string());
-        args.push("-t".to_string());
-        args.push(format!("{duration:.3}"));
-        args.push("-shortest".to_string());
-        args.push("-movflags".to_string());
-        args.push("+faststart".to_string());
-    }
-    if let Some(index) = cover_index {
-        args.push("-map".to_string());
-        args.push(format!("{index}:v:0"));
-        args.push("-c:v".to_string());
-        args.push("copy".to_string());
-        args.push("-disposition:v:0".to_string());
-        args.push("attached_pic".to_string());
-    }
+    args.push("[v]".to_string());
+    args.push("-c:v".to_string());
+    args.push("libx264".to_string());
+    args.push("-preset".to_string());
+    // Nothing moves, so the cheapest preset with a still-image tune keeps
+    // the run short; the slightly higher CRF pays for what ultrafast gives
+    // up. Motion search buys nothing on a frozen frame.
+    args.push("ultrafast".to_string());
+    args.push("-tune".to_string());
+    args.push("stillimage".to_string());
+    args.push("-crf".to_string());
+    args.push("18".to_string());
+    args.push("-profile:v".to_string());
+    args.push("high".to_string());
+    args.push("-t".to_string());
+    args.push(format!("{duration:.3}"));
+    args.push("-shortest".to_string());
+    args.push("-movflags".to_string());
+    args.push("+faststart".to_string());
+}
 
+fn push_cover(args: &mut Vec<String>, index: usize) {
+    args.push("-map".to_string());
+    args.push(format!("{index}:v:0"));
+    args.push("-c:v".to_string());
+    args.push("copy".to_string());
+    args.push("-disposition:v:0".to_string());
+    args.push("attached_pic".to_string());
+}
+
+fn push_audio_output(args: &mut Vec<String>, output: &Output, meta_index: Option<usize>) {
     let codec = match output.codec {
         Codec::Aac => "aac",
         Codec::Pcm => "pcm_s16le",
@@ -294,20 +332,6 @@ fn encode_one(
         args.push("-map_metadata".to_string());
         args.push(index.to_string());
     }
-    args.push(target.display().to_string());
-
-    let result = std::process::Command::new("ffmpeg")
-        .args(&args)
-        .output()
-        .context("ffmpeg cannot be executed")?;
-    if !result.status.success() {
-        bail!(
-            "ffmpeg fails for {}: {}",
-            target.display(),
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-    }
-    Ok(())
 }
 
 fn write_meta(

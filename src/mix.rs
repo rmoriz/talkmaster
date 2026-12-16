@@ -39,32 +39,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         .unwrap_or(2)
         .clamp(1, 16);
 
-    let mut voice = Vec::new();
-    let mut music = Vec::new();
-    let mut beds = Vec::new();
-    for clip in &resolved.clips {
-        let source = Source {
-            path: if clip.loop_ {
-                prepare_loop(&clip.path, rate, &parts)?
-            } else {
-                clip.path.clone()
-            },
-            chain: chain(clip, rate),
-            start: clip.start.max(0.0),
-            duration: clip.duration,
-            duck: clip.duck,
-            loop_: clip.loop_,
-        };
-        if clip.bed {
-            if clip.duration > 0.0 {
-                beds.push(source);
-            }
-        } else if clip.role == Role::Voice {
-            voice.push(source);
-        } else {
-            music.push(source);
-        }
-    }
+    let (voice, music, beds) = bus_sources(resolved, rate, &parts)?;
 
     if log::level() >= 3 {
         for clip in &resolved.clips {
@@ -102,29 +77,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
     )?;
 
     // Window by window: whatever buses exist are summed, silence fills the rest.
-    let segments: Vec<PathBuf> = windows
-        .iter()
-        .enumerate()
-        .map(|(index, _)| parts.join(format!("segment-{index}.wav")))
-        .collect();
-    let results = schedule(windows.len(), workers, |index| {
-        let window = windows[index];
-        let present: Vec<PathBuf> = [&voices, &music, &beds]
-            .into_iter()
-            .filter_map(|files| files.get(index).cloned().flatten())
-            .collect();
-        match present.len() {
-            0 => silence(window, rate, &segments[index]),
-            1 => {
-                std::fs::rename(&present[0], &segments[index])?;
-                Ok(())
-            }
-            count => amix(&present, count, rate, window.1 - window.0, &segments[index]),
-        }
-    });
-    for result in results {
-        result?;
-    }
+    let segments = combine_windows(&voices, &music, &beds, &windows, rate, workers, &parts)?;
 
     let list = parts.join("segments.txt");
     let mut lines = String::new();
@@ -138,12 +91,12 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
     let programme = parts.join("programme.wav");
     // The limiters belong behind the gain — in front of it they pin the peak to
     // the ceiling and leave the measurement no room to raise anything.
-    let (limiters, shaping): (Vec<Effect>, Vec<Effect>) = post
+    let filters: Vec<String> = post
         .effects
         .iter()
-        .cloned()
-        .partition(|effect| matches!(effect, Effect::Limiter { .. }));
-    let filters: Vec<String> = shaping.iter().map(effect_filter).collect();
+        .filter(|effect| !matches!(effect, Effect::Limiter { .. }))
+        .map(effect_filter)
+        .collect();
     let mut command: Vec<String> = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -176,12 +129,101 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         log::detail(&format!("intermediate {}", programme.display()));
     }
 
+    postprocess(&programme, target, mix, post, rate)?;
+    if std::env::var("TALKMASTER_KEEP_PARTS").is_err() {
+        let _ = std::fs::remove_dir_all(&parts);
+    }
+    Ok(())
+}
+
+fn bus_sources(
+    resolved: &Resolved,
+    rate: u32,
+    parts: &Path,
+) -> Result<(Vec<Source>, Vec<Source>, Vec<Source>)> {
+    let mut voice = Vec::new();
+    let mut music = Vec::new();
+    let mut beds = Vec::new();
+    for clip in &resolved.clips {
+        let source = Source {
+            path: if clip.loop_ {
+                prepare_loop(&clip.path, rate, parts)?
+            } else {
+                clip.path.clone()
+            },
+            chain: chain(clip, rate),
+            start: clip.start.max(0.0),
+            duration: clip.duration,
+            duck: clip.duck,
+            loop_: clip.loop_,
+        };
+        if clip.bed {
+            if clip.duration > 0.0 {
+                beds.push(source);
+            }
+        } else if clip.role == Role::Voice {
+            voice.push(source);
+        } else {
+            music.push(source);
+        }
+    }
+    Ok((voice, music, beds))
+}
+
+fn combine_windows(
+    voices: &[Option<PathBuf>],
+    music: &[Option<PathBuf>],
+    beds: &[Option<PathBuf>],
+    windows: &[(f64, f64)],
+    rate: u32,
+    workers: usize,
+    parts: &Path,
+) -> Result<Vec<PathBuf>> {
+    let segments: Vec<PathBuf> = windows
+        .iter()
+        .enumerate()
+        .map(|(index, _)| parts.join(format!("segment-{index}.wav")))
+        .collect();
+    let results = schedule(windows.len(), workers, |index| {
+        let window = windows[index];
+        let present: Vec<PathBuf> = [voices, music, beds]
+            .into_iter()
+            .filter_map(|files| files.get(index).cloned().flatten())
+            .collect();
+        match present.len() {
+            0 => silence(window, rate, &segments[index]),
+            1 => {
+                std::fs::rename(&present[0], &segments[index])?;
+                Ok(())
+            }
+            count => amix(&present, count, rate, window.1 - window.0, &segments[index]),
+        }
+    });
+    for result in results {
+        result?;
+    }
+    Ok(segments)
+}
+
+fn postprocess(
+    programme: &Path,
+    target: &Path,
+    mix: &Mix,
+    post: &Postproduction,
+    rate: u32,
+) -> Result<()> {
+    let limiters: Vec<Effect> = post
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Limiter { .. }))
+        .cloned()
+        .collect();
     // `loudnorm` measures on the fly and moves its gain with the material, at
     // the price of a single-threaded pass that costs more than everything else
     // here together. One measurement and one constant gain is both cheaper and
     // calmer: a linear gain leaves the dynamics of the mix alone, and it cannot
     // step at a window seam.
-    let gain = loudness_gain(&programme, mix)?;
+    let gain = loudness_gain(programme, mix)?;
     log::detail(&format!("loudness {} dB", gain.round() as i64));
     let command: Vec<String> = vec![
         "-hide_banner".to_string(),
@@ -210,11 +252,7 @@ pub fn mix(resolved: &Resolved, mix: &Mix, post: &Postproduction, target: &Path)
         "2".to_string(),
         target.display().to_string(),
     ];
-    run(&command)?;
-    if std::env::var("TALKMASTER_KEEP_PARTS").is_err() {
-        let _ = std::fs::remove_dir_all(&parts);
-    }
-    Ok(())
+    run(&command)
 }
 
 /// Gain in dB that brings the programme to the configured loudness. Peaks above

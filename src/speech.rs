@@ -33,10 +33,11 @@ pub fn prepare(
         })
         .unwrap_or_else(|| episode.lang.clone());
 
+    let rules = Rules::compile(episode)?;
     let mut units = Vec::new();
     for unit in &speech.units {
-        let text = pronounce(episode, &lang, &unit.text, warned)?;
-        let mode = mode_for(episode, speech, &text)?;
+        let text = rules.pronounce(&lang, &unit.text, warned);
+        let mode = rules.mode_for(speech, &text)?;
         match mode {
             PrimingMode::Off | PrimingMode::Error => {
                 units.push(Unit {
@@ -45,7 +46,7 @@ pub fn prepare(
                 });
             }
             PrimingMode::Split => {
-                let chunks = split_conflicts(episode, &text)?;
+                let chunks = rules.split_conflicts(&text)?;
                 let last = chunks.len().saturating_sub(1);
                 for (index, chunk) in chunks.into_iter().enumerate() {
                     units.push(Unit {
@@ -72,121 +73,189 @@ pub fn prepare(
     Ok(())
 }
 
+enum CompiledRule<'a> {
+    Sub { re: Regex, hole: String },
+    Rule { re: Regex, replace: &'a str },
+    SayAs { interpret: &'a str },
+}
+
+struct CompiledLayer<'a> {
+    lang: Option<&'a str>,
+    rules: Vec<CompiledRule<'a>>,
+}
+
+struct CompiledConflict<'a> {
+    conflict: &'a Conflict,
+    a: Regex,
+    b: Regex,
+}
+
+pub struct Rules<'a> {
+    episode: &'a Episode,
+    layers: Vec<CompiledLayer<'a>>,
+    conflicts: Vec<CompiledConflict<'a>>,
+}
+
+impl<'a> Rules<'a> {
+    pub fn compile(episode: &'a Episode) -> Result<Self> {
+        let mut layers = Vec::new();
+        for layer in &episode.pronunciation {
+            let mut rules = Vec::new();
+            for rule in &layer.rules {
+                match rule {
+                    PronRule::Sub { wrong, say } => {
+                        let pattern = format!(
+                            r"(?i)(^|[^\p{{L}}\p{{N}}_])({})([^\p{{L}}\p{{N}}_]|$)",
+                            regex::escape(wrong)
+                        );
+                        let re = Regex::new(&pattern)?;
+                        let hole = format!("${{1}}{say}${{3}}");
+                        rules.push(CompiledRule::Sub { re, hole });
+                    }
+                    PronRule::Rule {
+                        pattern,
+                        replace,
+                        flags,
+                    } => {
+                        let re = RegexBuilder::new(pattern)
+                            .case_insensitive(flags.contains('i'))
+                            .build()
+                            .with_context(|| {
+                                format!("pronunciation rule is not a valid expression: {pattern}")
+                            })?;
+                        rules.push(CompiledRule::Rule {
+                            re,
+                            replace: replace.as_str(),
+                        });
+                    }
+                    PronRule::SayAs { interpret } => {
+                        rules.push(CompiledRule::SayAs {
+                            interpret: interpret.as_str(),
+                        });
+                    }
+                    PronRule::Protect { .. } => {}
+                }
+            }
+            layers.push(CompiledLayer {
+                lang: layer.lang.as_deref(),
+                rules,
+            });
+        }
+        let mut conflicts = Vec::new();
+        if let Some(priming) = &episode.priming_block {
+            for conflict in &priming.conflicts {
+                let a = Regex::new(&conflict.a)
+                    .with_context(|| format!("conflict pattern is invalid: {}", conflict.a))?;
+                let b = Regex::new(&conflict.b)
+                    .with_context(|| format!("conflict pattern is invalid: {}", conflict.b))?;
+                conflicts.push(CompiledConflict { conflict, a, b });
+            }
+        }
+        Ok(Self {
+            episode,
+            layers,
+            conflicts,
+        })
+    }
+
+    pub fn pronounce(&self, lang: &str, text: &str, warned: &mut Vec<String>) -> String {
+        let mut out = text.to_string();
+        for layer in &self.layers {
+            if let Some(layer_lang) = layer.lang
+                && layer_lang != lang
+            {
+                continue;
+            }
+            for rule in &layer.rules {
+                match rule {
+                    CompiledRule::Sub { re, hole } => {
+                        out = re.replace_all(&out, hole.as_str()).to_string();
+                    }
+                    CompiledRule::Rule { re, replace } => {
+                        out = re.replace_all(&out, *replace).to_string();
+                    }
+                    CompiledRule::SayAs { interpret } => {
+                        let note = format!("say-as is not implemented yet: {interpret}");
+                        if !warned.contains(&note) {
+                            warned.push(note);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn mode_for(&self, speech: &Speech, text: &str) -> Result<PrimingMode> {
+        for conflict in self.active_conflicts(text) {
+            let mode = conflict
+                .action
+                .or(speech.priming)
+                .or(self.episode.priming_block.as_ref().and_then(|p| p.mode))
+                .unwrap_or(self.episode.priming);
+            match mode {
+                PrimingMode::Off => {}
+                PrimingMode::Error => bail!(
+                    "priming conflict: \"{}\" and \"{}\" share a synthesis unit",
+                    conflict.a,
+                    conflict.b
+                ),
+                PrimingMode::Split => return Ok(PrimingMode::Split),
+            }
+        }
+        Ok(PrimingMode::Off)
+    }
+
+    pub fn split_conflicts(&self, text: &str) -> Result<Vec<String>> {
+        let sentences = sentences(text);
+        let mut chunks: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for sentence in sentences {
+            if self.has_conflict(&sentence) {
+                bail!("priming conflict within a sentence: {sentence}");
+            }
+            let candidate = if current.is_empty() {
+                sentence.clone()
+            } else {
+                format!("{current} {sentence}")
+            };
+            if !current.is_empty() && self.has_conflict(&candidate) {
+                chunks.push(current);
+                current = sentence;
+            } else {
+                current = candidate;
+            }
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+        Ok(chunks)
+    }
+
+    fn active_conflicts(&self, text: &str) -> Vec<&'a Conflict> {
+        self.conflicts
+            .iter()
+            .filter(|conflict| conflict.a.is_match(text) && conflict.b.is_match(text))
+            .map(|conflict| conflict.conflict)
+            .collect()
+    }
+
+    fn has_conflict(&self, text: &str) -> bool {
+        self.conflicts
+            .iter()
+            .any(|conflict| conflict.a.is_match(text) && conflict.b.is_match(text))
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn pronounce(
     episode: &Episode,
     lang: &str,
     text: &str,
     warned: &mut Vec<String>,
 ) -> Result<String> {
-    let mut out = text.to_string();
-    for layer in &episode.pronunciation {
-        if let Some(layer_lang) = &layer.lang
-            && layer_lang != lang
-        {
-            continue;
-        }
-        for rule in &layer.rules {
-            match rule {
-                PronRule::Sub { wrong, say } => {
-                    let pattern = format!(
-                        r"(?i)(^|[^\p{{L}}\p{{N}}_])({})([^\p{{L}}\p{{N}}_]|$)",
-                        regex::escape(wrong)
-                    );
-                    let re = Regex::new(&pattern)?;
-                    let hole = format!("${{1}}{say}${{3}}");
-                    out = re.replace_all(&out, hole.as_str()).to_string();
-                }
-                PronRule::Rule {
-                    pattern,
-                    replace,
-                    flags,
-                } => {
-                    let re = RegexBuilder::new(pattern)
-                        .case_insensitive(flags.contains('i'))
-                        .build()
-                        .with_context(|| {
-                            format!("pronunciation rule is not a valid expression: {pattern}")
-                        })?;
-                    out = re.replace_all(&out, replace.as_str()).to_string();
-                }
-                PronRule::SayAs { interpret, .. } => {
-                    let note = format!("say-as is not implemented yet: {interpret}");
-                    if !warned.contains(&note) {
-                        warned.push(note);
-                    }
-                }
-                PronRule::Protect { .. } => {}
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn mode_for(episode: &Episode, speech: &Speech, text: &str) -> Result<PrimingMode> {
-    for conflict in active_conflicts(episode, text)? {
-        let mode = conflict
-            .action
-            .or(speech.priming)
-            .or(episode.priming_block.as_ref().and_then(|p| p.mode))
-            .unwrap_or(episode.priming);
-        match mode {
-            PrimingMode::Off => {}
-            PrimingMode::Error => bail!(
-                "priming conflict: \"{}\" and \"{}\" share a synthesis unit",
-                conflict.a,
-                conflict.b
-            ),
-            PrimingMode::Split => return Ok(PrimingMode::Split),
-        }
-    }
-    Ok(PrimingMode::Off)
-}
-
-fn active_conflicts<'a>(episode: &'a Episode, text: &str) -> Result<Vec<&'a Conflict>> {
-    let Some(priming) = &episode.priming_block else {
-        return Ok(Vec::new());
-    };
-    let mut active = Vec::new();
-    for conflict in &priming.conflicts {
-        let a = Regex::new(&conflict.a)
-            .with_context(|| format!("conflict pattern is invalid: {}", conflict.a))?;
-        let b = Regex::new(&conflict.b)
-            .with_context(|| format!("conflict pattern is invalid: {}", conflict.b))?;
-        if a.is_match(text) && b.is_match(text) {
-            active.push(conflict);
-        }
-    }
-    Ok(active)
-}
-
-fn split_conflicts(episode: &Episode, text: &str) -> Result<Vec<String>> {
-    let sentences = sentences(text);
-    let mut chunks: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for sentence in sentences {
-        if has_conflict(episode, &sentence)? {
-            bail!("priming conflict within a sentence: {sentence}");
-        }
-        let candidate = if current.is_empty() {
-            sentence.clone()
-        } else {
-            format!("{current} {sentence}")
-        };
-        if !current.is_empty() && has_conflict(episode, &candidate)? {
-            chunks.push(current);
-            current = sentence;
-        } else {
-            current = candidate;
-        }
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    Ok(chunks)
-}
-
-fn has_conflict(episode: &Episode, text: &str) -> Result<bool> {
-    Ok(!active_conflicts(episode, text)?.is_empty())
+    let rules = Rules::compile(episode)?;
+    Ok(rules.pronounce(lang, text, warned))
 }
 
 fn sentences(text: &str) -> Vec<String> {
@@ -248,11 +317,65 @@ mod pron_tests {
 </episode>
 "#;
 
+    const PRIMING_DOC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<episode xmlns="urn:podml:1" version="1" date="2026-01-01" lang="de">
+  <show name="T"/>
+  <voices><voice id="h" provider="silent" model="m" name="n"/></voices>
+  <priming><conflict a="CSU" b="CDU"/></priming>
+  <timeline><seq><speech speaker="h">Die CSU und die CDU tagen.</speech></seq></timeline>
+  <outputs><output file="o.wav" container="wav" codec="pcm" chapters="false" artwork="false"/></outputs>
+</episode>
+"#;
+
     #[test]
     fn applies_substitution() {
         let episode = parse_episode(DOC).unwrap();
         let mut warned = Vec::new();
         let out = pronounce(&episode, "de", "Die CSU tagt.", &mut warned).unwrap();
         assert_eq!(out, "Die Cä Es U tagt.");
+    }
+
+    #[test]
+    fn rules_detect_priming_conflict() -> Result<()> {
+        let episode = parse_episode(PRIMING_DOC).unwrap();
+        let Node::Seq(container) = &episode.timeline else {
+            panic!()
+        };
+        let Node::Speech(speech) = &container.children[0] else {
+            panic!()
+        };
+        let rules = Rules::compile(&episode)?;
+        let error = rules
+            .mode_for(speech, "Die CSU und die CDU tagen.")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("priming conflict"), "{error}");
+
+        let split = PRIMING_DOC.replace("<priming>", "<priming mode=\"split\">");
+        let episode = parse_episode(&split).unwrap();
+        let Node::Seq(container) = &episode.timeline else {
+            panic!()
+        };
+        let Node::Speech(speech) = &container.children[0] else {
+            panic!()
+        };
+        let rules = Rules::compile(&episode)?;
+        assert_eq!(
+            rules.mode_for(speech, "Die CSU und die CDU tagen.")?,
+            PrimingMode::Split
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_conflict_pattern() {
+        let broken = PRIMING_DOC.replace(
+            r#"<conflict a="CSU" b="CDU"/>"#,
+            r#"<conflict a="(" b="x"/>"#,
+        );
+        let episode = parse_episode(&broken).unwrap();
+        let error = Rules::compile(&episode).err().unwrap().to_string();
+        assert!(error.contains("conflict pattern is invalid"), "{error}");
     }
 }

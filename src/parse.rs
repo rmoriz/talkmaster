@@ -654,10 +654,7 @@ impl Units {
 }
 
 fn normalize(text: &str) -> String {
-    regex::Regex::new(r"\s+")
-        .unwrap()
-        .replace_all(text.trim(), " ")
-        .to_string()
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn walk_units(node: roxmltree::Node, acc: &mut Units) -> Result<()> {
@@ -1036,6 +1033,22 @@ mod tests {
             matches!(rules.as_slice(), [PronRule::SayAs { interpret }] if interpret == "digits"),
             "{rules:?}"
         );
+    }
+
+    #[test]
+    fn collapses_whitespace_runs_in_speech_text() {
+        let padded = DOCUMENT.replace(
+            "<speech speaker=\"host\">Hello. World.</speech>",
+            "<speech speaker=\"host\">  Hello.\t\n World.  </speech>",
+        );
+        let episode = parse_episode(&padded).unwrap();
+        let Node::Seq(container) = &episode.timeline else {
+            panic!()
+        };
+        let Node::Speech(speech) = &container.children[0] else {
+            panic!()
+        };
+        assert_eq!(speech.units[0].text, "Hello. World.");
     }
 
     #[test]

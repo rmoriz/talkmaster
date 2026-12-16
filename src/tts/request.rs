@@ -23,6 +23,9 @@ pub const IMAGE: Wording = Wording {
     empty: "image",
 };
 
+/// Identifies the renderer to provider APIs, version from the crate itself.
+const USER_AGENT: &str = concat!("talkmaster.org (", env!("CARGO_PKG_VERSION"), ")");
+
 /// POST a JSON body and return the raw response. Rate limits, server-side
 /// failures, and transport errors are retried a few times with growing pauses;
 /// a rejected request fails right away with the provider's own message.
@@ -50,7 +53,7 @@ pub fn send(
         let mut request = client
             .post(url)
             .header("Content-Type", "application/json")
-            .header("User-Agent", "talkmaster/0.1")
+            .header("User-Agent", USER_AGENT)
             .json(body);
         for (header, value) in headers {
             request = request.header(*header, *value);
@@ -107,7 +110,7 @@ pub fn send_once(
     let mut request = client
         .post(url)
         .header("Content-Type", "application/json")
-        .header("User-Agent", "talkmaster/0.1")
+        .header("User-Agent", USER_AGENT)
         .json(body);
     for (header, value) in headers {
         request = request.header(*header, *value);
@@ -203,6 +206,14 @@ mod tests {
         assert!(!retryable(400));
         assert!(!retryable(404));
         assert!(!retryable(422));
+    }
+
+    #[test]
+    fn user_agent_carries_the_crate_version() {
+        assert_eq!(
+            USER_AGENT,
+            format!("talkmaster.org ({})", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]
